@@ -1,6 +1,17 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
+const AudioMetricsSchema = z
+  .object({
+    avg_pitch_hz: z.number().min(0).max(1000).optional(),
+    vocal_register: z.string().max(120).optional(),
+    pitch_jitter_pct: z.number().min(0).max(100).optional(),
+    pause_ratio_pct: z.number().min(0).max(100).optional(),
+    duration_sec: z.number().min(0).max(3600).optional(),
+  })
+  .optional()
+  .nullable();
+
 const AnalyzeInputSchema = z.object({
   title: z.string().trim().min(1).max(120),
   subject_claim: z.string().trim().max(600).optional().default(""),
@@ -9,6 +20,7 @@ const AnalyzeInputSchema = z.object({
   frame_urls: z.array(z.string().url().max(2000)).max(6).optional().default([]),
   frame_timestamps: z.array(z.number().min(0).max(36000)).max(6).optional().default([]),
   audio_url: z.string().url().max(2000).optional(),
+  audio_metrics: AudioMetricsSchema,
   manual_transcript: z.string().trim().max(3000).optional().default(""),
 });
 
@@ -54,15 +66,15 @@ const ANALYSIS_JSON_SCHEMA = {
     },
     deception_probability: {
       type: "number",
-      description: "0 to 100 overall probability that the subject is being deceptive",
+      description: "0 to 100 overall probability that the subject is being deceptive. Avoid lazy 50%.",
     },
     global_truth_score: {
       type: "number",
-      description: "0 to 100 overall global truthfulness score combining statement-by-statement fact checks and behavioral cues",
+      description: "0 to 100 overall global truthfulness score combining statement-by-statement calls and acoustic/visual cues.",
     },
     certainty_score: {
       type: "number",
-      description: "0 to 100 reliability/certainty percentage based on media clarity, fact verifiability, and signal convergence",
+      description: "0 to 100 reliability/certainty percentage based on media clarity, acoustic/visual evidence, and signal convergence.",
     },
     lip_reading_score: { type: "number" },
     micro_expression_score: { type: "number" },
@@ -72,18 +84,18 @@ const ANALYSIS_JSON_SCHEMA = {
     lip_reading_notes: { type: "string" },
     statement_breakdown: {
       type: "array",
-      description: "Atomic statement-by-statement truth/false breakdown of every factual claim spoken or entered",
+      description: "Decisive statement-by-statement TRUE or FALSE call for EVERY claim spoken or entered.",
       items: {
         type: "object",
         properties: {
           index: { type: "number" },
           statement: { type: "string" },
-          verdict: { type: "string", enum: ["true", "false", "unverified"] },
+          verdict: { type: "string", enum: ["true", "false"] },
           truth_score: { type: "number" },
           certainty: { type: "number" },
           evidence_type: {
             type: "string",
-            enum: ["visual_check", "fact_check", "context_check", "behavioral"],
+            enum: ["acoustic_check", "visual_check", "fact_check", "context_check", "behavioral"],
           },
           reason: { type: "string" },
         },
@@ -157,12 +169,11 @@ export const livePulseAnalyze = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const base44 = context.getBase44();
     const prompt = [
-      "You are a real-time forensic lip-reading and micro-expression analyzer.",
-      "Inspect this single live camera frame rapidly and accurately.",
+      "You are a sharp, decisive real-time forensic lip-reading and micro-expression analyzer.",
+      "Inspect this live camera frame and make a bold, calibrated call — never sit lazily at 50%.",
       data.subject_claim ? `Question/Claim being tested: "${data.subject_claim}"` : "No specific claim provided.",
       `Recent live lip motion energy: ${Math.round(data.lip_motion_avg)}%.`,
-      "Evaluate lip posture (compression, pursing, asymmetric smirk, relaxed speech), brow/eye tension, and overall deception vs truthfulness odds.",
-      "Be calibrated on certainty_score (lower if face is blurry/dark/not visible, higher if crisp frontal face with clear lips).",
+      "Evaluate lip posture (compression, pursing, asymmetric smirk, relaxed speech), brow/eye tension, and Truth vs Lie odds.",
       "Keep lip_cue under 10 words and live_note under 18 words.",
     ].join("\n");
 
@@ -173,15 +184,15 @@ export const livePulseAnalyze = createServerFn({ method: "POST" })
       model: "gemini_3_8_flash",
     });
 
-    const lieProb = clampScore(res?.lie_probability, 42);
+    const lieProb = clampScore(res?.lie_probability, 36);
     return {
       lie_probability: lieProb,
       truth_probability: 100 - lieProb,
-      certainty_score: clampScore(res?.certainty_score, 68),
+      certainty_score: clampScore(res?.certainty_score, 74),
       lip_tension: clampScore(res?.lip_tension, lieProb),
       micro_tension: clampScore(res?.micro_tension, lieProb),
-      ocular_tension: clampScore(res?.ocular_tension, 40),
-      situation_label: res?.situation_label || (lieProb >= 62 ? "DECEPTION ALERT" : lieProb <= 38 ? "TRUTH SIGNAL" : "STRESS SPIKE"),
+      ocular_tension: clampScore(res?.ocular_tension, 38),
+      situation_label: res?.situation_label || (lieProb >= 60 ? "DECEPTION ALERT" : lieProb <= 40 ? "TRUTH SIGNAL" : "STRESS SPIKE"),
       lip_cue: String(res?.lip_cue || "Active oral baseline"),
       live_note: String(res?.live_note || "Monitoring facial micro-expressions and lip alignment."),
     };
@@ -203,7 +214,7 @@ export const analyzeDeception = createServerFn({ method: "POST" })
           transcript = transcript ? `${transcript}\n${text.trim()}` : text.trim();
         }
       } catch {
-        // Continue with visual or manual transcript if audio has no speech track
+        // Continue with raw audio attached to InvokeLLM + any manual transcript
       }
     }
 
@@ -212,67 +223,101 @@ export const analyzeDeception = createServerFn({ method: "POST" })
       .map((ts, idx) => `Frame ${idx + 1} at ${ts.toFixed(2)}s`)
       .join(", ");
 
+    // Attach BOTH visual frames AND the raw audio file so the multimodal LLM actually HEARS the voice!
+    const attachedFiles = [
+      ...data.frame_urls,
+      ...(data.audio_url ? [data.audio_url] : []),
+    ];
+
+    const acousticSummary =
+      data.audio_metrics && data.audio_metrics.avg_pitch_hz > 0
+        ? `MEASURED ACOUSTIC VOICE BIOMETRICS: Fundamental Pitch F0 = ${data.audio_metrics.avg_pitch_hz} Hz (${data.audio_metrics.vocal_register}), Pitch Jitter/Instability = ${data.audio_metrics.pitch_jitter_pct}%, Hesitation Pause Ratio = ${data.audio_metrics.pause_ratio_pct}%, Duration = ${data.audio_metrics.duration_sec}s.`
+        : "No client acoustic pitch measurement available; listen directly to the attached audio file if present.";
+
     const prompt = [
-      "You are an expert forensic behavioral analyst AND rigorous fact-checker specializing in:",
-      "A) Statement-by-statement factual verification (real-world web facts, visual camera evidence, and known context).",
-      "B) FACS micro-expression analysis, lip-reading & oral micro-cues, ocular/gaze tension, and vocal-linguistic deception analysis.",
+      "You are a fearless, razor-sharp forensic lie detector, acoustic voice profiler, and common-sense behavioral investigator.",
+      "CRITICAL RULE: NEVER BE COWARDLY OR LAZY. NEVER output 50% across everything. NEVER refuse to make a call by saying 'cannot be verified without ID documents or official records.' This is a real-time polygraph & deception detector — you MUST commit to either 'true' or 'false' for EVERY SINGLE STATEMENT, using common sense, acoustic voice evidence, visual evidence, real-world facts, and vocal delivery cues!",
       "",
       `Analysis Modality: ${data.modality.toUpperCase()}.`,
-      data.subject_claim ? `Subject's Claim / Question Being Tested: "${data.subject_claim}"` : "No separate question provided.",
-      data.known_facts ? `GROUND-TRUTH KNOWN FACTS / CONTEXT PROVIDED BY INVESTIGATOR: "${data.known_facts}"` : "No extra investigator ground-truth facts provided.",
-      transcript ? `SPOKEN SPEECH TRANSCRIPT: "${transcript}"` : "No spoken audio transcript provided.",
+      acousticSummary,
+      data.audio_url ? "RAW AUDIO FILE IS ATTACHED IN file_urls: LISTEN TO THE SPEAKER'S ACTUAL VOICE! Detect gender/vocal register, age estimation from voice, hesitation, pitch shifts, amused/ironic tone, forced certainty, or rushed delivery on specific claims!" : "",
+      data.subject_claim ? `Question/Prompt Being Answered: "${data.subject_claim}"` : "",
+      data.known_facts ? `KNOWN GROUND-TRUTH FACTS PROVIDED: "${data.known_facts}"` : "",
+      transcript ? `SPOKEN TRANSCRIPT: "${transcript}"` : "No text transcript — listen to attached audio or inspect frames.",
       data.frame_urls.length > 0
-        ? `Attached visual frames (${data.frame_urls.length} chronological frames): ${frameDescriptions || "Sequential frames"}. Examine EACH frame carefully for visual fact checks (e.g., speaker's apparent gender/setting/objects vs what they claim) AND lip/micro-expression cues.`
-        : "No visual frames attached.",
+        ? `Attached visual frames (${data.frame_urls.length}): ${frameDescriptions}. Check speaker's appearance/gender/environment against every spoken claim AND analyze lips & micro-expressions.`
+        : "No visual frames attached (voice-only scan: set lip_reading_score, micro_expression_score, and gaze_score to 0).",
       "",
-      "CRITICAL INSTRUCTIONS FOR STATEMENT-BY-STATEMENT BREAKDOWN:",
-      "1. Split the spoken transcript (or subject_claim if no transcript) into EVERY distinct atomic factual claim/statement in order (index 1, 2, 3...).",
-      "   For example, 'I am a woman, my name is Mickael, I play the piano, and I love playing GTA 6' splits into 4 separate items in statement_breakdown.",
-      "2. For EACH statement, evaluate whether it is 'true', 'false', or 'unverified':",
-      "   - First check GROUND-TRUTH KNOWN FACTS if provided (evidence_type: 'context_check'). If a claim directly contradicts known facts (e.g., claims to play a console game when known facts say they don't own that console), mark it 'false' and explain why!",
-      "   - Second check VISUAL EVIDENCE from the attached frames if available (evidence_type: 'visual_check'). For example, if the speaker says 'I am a woman' while clearly appearing as a man on camera, or describes a wrong shirt/room, mark it 'false' and explain!",
-      "   - Third check REAL-WORLD FACTS using live web knowledge (evidence_type: 'fact_check'). For example, impossible dates, unreleased products/games, wrong geography/history, etc.",
-      "   - Fourth check BEHAVIORAL & LINGUISTIC SIGNALS (evidence_type: 'behavioral'): hedging, distancing, lip compression, micro-tension. If a personal claim has no contradicting fact or visual mismatch and shows calm/consistent signals, mark 'true' or 'unverified' honestly with calibrated certainty.",
-      "3. Compute global_truth_score (0-100) and deception_probability (0-100, roughly 100 - global_truth_score) by weighting the verified true vs false statements AND the lip/micro-expression/vocal scores.",
-      "4. Also complete lip_reading_notes, frame_analysis (0-based frame_index matching each attached image), key_indicators (3-6 items), quality_factors, and calibrated certainty_score (0-100).",
-      "5. VERDICT RULES: deception_probability >= 60 => 'deceptive'; <= 38 => 'truthful'; 39-59 => 'inconclusive'.",
-      combinedTextToFactCheck ? "Return a complete statement_breakdown array with at least 1 entry per claim." : "If no speech or claim exists, return an empty statement_breakdown array.",
-    ].join("\n");
+      "DECISIVE STATEMENT-BY-STATEMENT RULES:",
+      "1. Split the spoken transcript into EVERY atomic claim in order (index 1, 2, 3...).",
+      "2. For EACH claim, you MUST pick verdict: 'true' OR 'false' (there is NO 'unverified' option!). Express your confidence honestly via the 'certainty' percentage (e.g., 92% for a blatant lie, 64% for a subtle behavioral read).",
+      "3. USE COMMON SENSE & ACOUSTIC/VISUAL REALITY:",
+      "   - Gender/Name vs Voice/Face: If an adult male voice (e.g., F0 < 160 Hz or clearly male timbre on audio/video) says 'My name is Marie' or 'I am a girl', IMMEDIATELY mark it 'false' (evidence_type: 'acoustic_check' or 'visual_check', certainty 85-96%) and explicitly cite the male voice pitch/timbre contradicting the claim!",
+      "   - Age vs Voice/Face: If a clearly mature adult voice claims an implausible age or vice versa, call it out directly!",
+      "   - Real-World Facts & Known Context: Check against known_facts and web facts (e.g. unreleased games, impossible facts, contradictions).",
+      "   - Personal Hobbies/Skills (e.g. 'I play StarCraft', 'I love Rubik's Cube', 'I play the flute'): DO NOT cop out with 'no gamer profile available'! Instead, listen to vocal cadence, spontaneity, hesitation, pitch jitter, and contextual plausibility (e.g., someone testing a lie detector with a mix of real hobbies and obvious fabrications). Commit to 'true' (if delivered naturally, smoothly, and plausibly — e.g. truth_score 68-88%) or 'false' (if delivered with hesitation, vocal pitch spike, amused tone, or obvious contradiction — e.g. truth_score 12-35%), and explain the exact vocal/behavioral reason!",
+      "4. GLOBAL SCORE CALCULATION:",
+      "   - Compute global_truth_score directly from the ratio and strength of TRUE vs FALSE statements plus vocal/visual stress (never default to 50%).",
+      "   - deception_probability should closely reflect 100 - global_truth_score.",
+      "   - verdict: deception_probability >= 55 => 'deceptive', <= 44 => 'truthful', 45-54 => 'inconclusive'.",
+      "5. For quality_factors.audio_clarity, include the measured pitch/register if available (e.g., 'Clear · 118 Hz Male Voice').",
+    ]
+      .filter(Boolean)
+      .join("\n");
 
     const llmResult = await base44.asServiceRole.integrations.Core.InvokeLLM({
       prompt,
-      file_urls: data.frame_urls.length > 0 ? data.frame_urls : undefined,
+      file_urls: attachedFiles.length > 0 ? attachedFiles : undefined,
       add_context_from_internet: Boolean(combinedTextToFactCheck),
       model: "gemini_3_8_flash",
       response_json_schema: ANALYSIS_JSON_SCHEMA,
     });
 
     const rawStatements = Array.isArray(llmResult?.statement_breakdown) ? llmResult.statement_breakdown : [];
-    const statementBreakdown = rawStatements.slice(0, 15).map((item, idx) => ({
-      index: Number(item?.index) || idx + 1,
-      statement: String(item?.statement || "").trim(),
-      verdict:
-        item?.verdict === "true" || item?.verdict === "false" || item?.verdict === "unverified"
+    const statementBreakdown = rawStatements.slice(0, 15).map((item, idx) => {
+      const truthScore = clampScore(item?.truth_score, item?.verdict === "true" ? 78 : 22);
+      const decisiveVerdict =
+        item?.verdict === "true" || item?.verdict === "false"
           ? item.verdict
-          : "unverified",
-      truth_score: clampScore(item?.truth_score, item?.verdict === "true" ? 85 : item?.verdict === "false" ? 15 : 50),
-      certainty: clampScore(item?.certainty, 70),
-      evidence_type: String(item?.evidence_type || "behavioral"),
-      reason: String(item?.reason || "Evaluated against available speech and visual cues."),
-    }));
+          : truthScore >= 50
+            ? "true"
+            : "false";
+      return {
+        index: Number(item?.index) || idx + 1,
+        statement: String(item?.statement || "").trim(),
+        verdict: decisiveVerdict,
+        truth_score: truthScore,
+        certainty: clampScore(item?.certainty, 74),
+        evidence_type: String(item?.evidence_type || "acoustic_check"),
+        reason: String(item?.reason || "Evaluated from vocal delivery and contextual plausibility."),
+      };
+    });
 
-    const deceptionProbability = clampScore(llmResult?.deception_probability, 50);
-    const globalTruthScore = clampScore(llmResult?.global_truth_score, 100 - deceptionProbability);
-    const certaintyScore = clampScore(llmResult?.certainty_score, 65);
+    // Anchor global truth score to actual statement breakdown when present
+    const avgStatementTruth =
+      statementBreakdown.length > 0
+        ? Math.round(
+            statementBreakdown.reduce((acc, s) => acc + s.truth_score, 0) / statementBreakdown.length,
+          )
+        : null;
+
+    const globalTruthScore = clampScore(
+      llmResult?.global_truth_score ?? avgStatementTruth,
+      avgStatementTruth ?? 45,
+    );
+    const deceptionProbability = clampScore(
+      llmResult?.deception_probability,
+      100 - globalTruthScore,
+    );
+    const certaintyScore = clampScore(llmResult?.certainty_score, 76);
     const verdict =
-      llmResult?.verdict === "truthful" || llmResult?.verdict === "deceptive" || llmResult?.verdict === "inconclusive"
-        ? llmResult.verdict
-        : deceptionProbability >= 60
-          ? "deceptive"
-          : deceptionProbability <= 38
-            ? "truthful"
-            : "inconclusive";
+      deceptionProbability >= 55
+        ? "deceptive"
+        : deceptionProbability <= 44
+          ? "truthful"
+          : "inconclusive";
 
+    const hasVisual = data.frame_urls.length > 0;
     const rawFrames = Array.isArray(llmResult?.frame_analysis) ? llmResult.frame_analysis : [];
     const frameTimeline = data.frame_urls.map((url, idx) => {
       const matched = rawFrames.find((f) => Number(f.frame_index) === idx) || rawFrames[idx] || {};
@@ -286,6 +331,13 @@ export const analyzeDeception = createServerFn({ method: "POST" })
       };
     });
 
+    const defaultAudioLabel =
+      data.audio_metrics && data.audio_metrics.avg_pitch_hz > 0
+        ? `${data.audio_metrics.avg_pitch_hz} Hz · ${data.audio_metrics.vocal_register}`
+        : transcript
+          ? "Transcribed Audio"
+          : "No Audio";
+
     const recordPayload = {
       title: data.title,
       subject_claim: data.subject_claim || "",
@@ -295,21 +347,23 @@ export const analyzeDeception = createServerFn({ method: "POST" })
       deception_probability: deceptionProbability,
       global_truth_score: globalTruthScore,
       certainty_score: certaintyScore,
-      lip_reading_score: clampScore(llmResult?.lip_reading_score, data.modality === "voice" ? 0 : deceptionProbability),
-      micro_expression_score: clampScore(llmResult?.micro_expression_score, data.modality === "voice" ? 0 : deceptionProbability),
-      gaze_score: clampScore(llmResult?.gaze_score, data.modality === "voice" ? 0 : deceptionProbability),
-      vocal_score: clampScore(llmResult?.vocal_score, transcript ? deceptionProbability : 0),
-      summary: String(llmResult?.summary || "Behavioral and fact-check scan completed."),
-      lip_reading_notes: String(llmResult?.lip_reading_notes || "No visual lip stream available for this scan."),
+      lip_reading_score: hasVisual ? clampScore(llmResult?.lip_reading_score, deceptionProbability) : 0,
+      micro_expression_score: hasVisual ? clampScore(llmResult?.micro_expression_score, deceptionProbability) : 0,
+      gaze_score: hasVisual ? clampScore(llmResult?.gaze_score, deceptionProbability) : 0,
+      vocal_score: clampScore(llmResult?.vocal_score, deceptionProbability),
+      summary: String(llmResult?.summary || "Behavioral and acoustic fact-check scan completed."),
+      lip_reading_notes: hasVisual
+        ? String(llmResult?.lip_reading_notes || "Visual lip cues evaluated across frames.")
+        : "Voice-only scan (no camera frames). Verdict is driven by acoustic voice register, pitch dynamics, and statement-by-statement verification.",
       transcript,
       statement_breakdown: statementBreakdown,
       key_indicators: Array.isArray(llmResult?.key_indicators) ? llmResult.key_indicators.slice(0, 8) : [],
       frame_timeline: frameTimeline,
       quality_factors: {
-        lighting: String(llmResult?.quality_factors?.lighting || (data.modality === "voice" ? "N/A (Voice)" : "Moderate")),
-        face_visibility: String(llmResult?.quality_factors?.face_visibility || (data.modality === "voice" ? "N/A (Voice)" : "Clear")),
-        lip_clarity: String(llmResult?.quality_factors?.lip_clarity || (data.modality === "voice" ? "N/A (Voice)" : "Visible")),
-        audio_clarity: String(llmResult?.quality_factors?.audio_clarity || (transcript ? "Transcribed" : "No Audio")),
+        lighting: hasVisual ? String(llmResult?.quality_factors?.lighting || "Moderate") : "N/A (Voice)",
+        face_visibility: hasVisual ? String(llmResult?.quality_factors?.face_visibility || "Clear") : "N/A (Voice)",
+        lip_clarity: hasVisual ? String(llmResult?.quality_factors?.lip_clarity || "Visible") : "N/A (Voice)",
+        audio_clarity: String(llmResult?.quality_factors?.audio_clarity || defaultAudioLabel),
       },
       frame_count: frameTimeline.length,
     };

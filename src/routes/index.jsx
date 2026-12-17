@@ -5,6 +5,7 @@ import { Activity, ImageIcon, ListChecks, Loader2, Mic, Radio, ScanFace, Sparkle
 import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
 import { analyzeDeception } from "@/lib/server-fns";
+import { analyzeAudioAcoustics } from "@/lib/audio-profiler";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import LiveWebcamScanner from "@/components/scanner/LiveWebcamScanner";
@@ -24,7 +25,7 @@ export const Route = createFileRoute("/")({
 const MODES = [
   { id: "live", label: "Live Webcam", sub: "68-pt mocap + live odds", icon: Radio },
   { id: "video", label: "Video & Lips", sub: "Mocap HUD + frames", icon: Video },
-  { id: "voice", label: "Voice & Facts", sub: "Statement breakdown", icon: Mic },
+  { id: "voice", label: "Voice & Facts", sub: "Pitch + statement calls", icon: Mic },
   { id: "image", label: "Photo / Face", sub: "Single-frame micro-cues", icon: ImageIcon },
 ];
 
@@ -79,6 +80,7 @@ function ScannerHomePage() {
       const frameUrls = [];
       const frameTimestamps = [];
       let audioUrl;
+      let audioMetrics = null;
 
       if (modality === "video") {
         setStageText(`Uploading ${videoFrames.length} chronological video frames...`);
@@ -90,7 +92,8 @@ function ScannerHomePage() {
           }
         }
         if (videoAudioFile && videoAudioFile.size <= 24 * 1024 * 1024) {
-          setStageText("Uploading audio track for speech transcription & fact-checking...");
+          setStageText("Profiling voice pitch (Hz) & uploading audio track...");
+          audioMetrics = await analyzeAudioAcoustics(videoAudioFile);
           try {
             const uploadedAudio = await base44.integrations.Core.UploadPublicFile({ file: videoAudioFile });
             if (uploadedAudio?.file_url) audioUrl = uploadedAudio.file_url;
@@ -106,15 +109,21 @@ function ScannerHomePage() {
           frameTimestamps.push(0);
         }
       } else if (modality === "voice" && voiceAudioFile) {
-        setStageText("Uploading voice sample for transcription & statement-by-statement fact-check...");
+        setStageText("Measuring vocal pitch (Hz), register & uploading raw audio for multimodal listening...");
+        audioMetrics = await analyzeAudioAcoustics(voiceAudioFile);
         const uploadedAudio = await base44.integrations.Core.UploadPublicFile({ file: voiceAudioFile });
         if (uploadedAudio?.file_url) audioUrl = uploadedAudio.file_url;
       }
 
-      setStageText("Breaking down every statement (TRUE/FALSE), checking facts, lip cues & Global Score...");
+      setStageText(
+        audioMetrics?.avg_pitch_hz
+          ? `Detected ${audioMetrics.avg_pitch_hz} Hz (${audioMetrics.vocal_register}) — evaluating every claim TRUE/FALSE...`
+          : "Listening to voice, verifying facts & calling every statement TRUE/FALSE...",
+      );
+
       const defaultTitle =
         title.trim() ||
-        `${modality === "video" ? "Video Lip & Fact Scan" : modality === "image" ? "Face Micro-Scan" : "Voice Statement Fact-Check"} — ${new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC`;
+        `${modality === "video" ? "Video Lip & Fact Scan" : modality === "image" ? "Face Micro-Scan" : "Voice Acoustic Fact-Check"} — ${new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC`;
 
       const scan = await runAnalysis({
         data: {
@@ -125,12 +134,13 @@ function ScannerHomePage() {
           frame_urls: frameUrls,
           frame_timestamps: frameTimestamps,
           audio_url: audioUrl,
+          audio_metrics: audioMetrics,
           manual_transcript: manualTranscript.trim(),
         },
       });
 
       setResult(scan);
-      toast.success("Statement-by-statement breakdown & deception dossier saved!");
+      toast.success("Statement-by-statement TRUE/FALSE verdict ready!");
     } catch (err) {
       toast.error(err?.message || "Analysis failed. Please check your media and try again.");
     } finally {
@@ -146,15 +156,16 @@ function ScannerHomePage() {
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-primary">
               <Sparkles className="h-3 w-3" />
-              Real-Time 68-Point Mocap · Statement-by-Statement Fact Check · Global Score
+              Real-Time 68-Point Mocap · Acoustic Pitch Profiling · Decisive TRUE/FALSE Calls
             </div>
             <h1 className="font-heading text-2xl sm:text-3xl font-bold tracking-tight">
               Are You A Liar?
             </h1>
             <p className="max-w-2xl text-xs sm:text-sm text-muted-foreground">
-              Track facial &amp; lip motion capture in real time on live webcam or video, and break down spoken
-              statements one by one into <span className="text-truth font-semibold">TRUE</span> vs.{" "}
-              <span className="text-deception font-semibold">FALSE</span> with a calibrated Global Score.
+              Track facial &amp; lip motion capture live on webcam or video, measure vocal pitch &amp; tone directly
+              from audio, and grade every spoken statement as{" "}
+              <span className="text-truth font-semibold">TRUE</span> or{" "}
+              <span className="text-deception font-semibold">FALSE</span>.
             </p>
           </div>
           {!result && (
@@ -276,7 +287,7 @@ function ScannerHomePage() {
                 <Loader2 className="h-5 w-5 animate-spin text-primary shrink-0" />
                 <div className="space-y-0.5">
                   <div className="font-mono text-xs font-semibold uppercase text-primary">
-                    FORENSIC FACT-CHECK &amp; BIOMETRIC SCAN IN PROGRESS
+                    ACOUSTIC &amp; FACT-CHECK ENGINE RUNNING
                   </div>
                   <div className="text-xs text-muted-foreground">{stageText}</div>
                 </div>
@@ -294,7 +305,7 @@ function ScannerHomePage() {
                 {isAnalyzing ? (
                   <>
                     <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                    Verifying Facts &amp; Analyzing Signals...
+                    Listening &amp; Calling Every Claim...
                   </>
                 ) : (
                   <>
@@ -308,9 +319,9 @@ function ScannerHomePage() {
 
           <div className="grid gap-3 sm:grid-cols-3 text-xs">
             {[
-              ["Statement-by-Statement Verdict", "Splits multi-claim speech into individual facts and grades each TRUE or FALSE with clear reasoning."],
+              ["Acoustic Pitch + Raw Audio AI", "Measures vocal pitch (Hz), register, and hesitation while sending raw audio directly to the AI."],
+              ["Decisive TRUE / FALSE Calls", "No more 'unverified' cop-outs — every single statement gets a bold TRUE or FALSE call with certainty %."],
               ["Real-Time 68-Pt Mocap Mesh", "Draws a live motion-capture wireframe tracking jawline, eyes, brows, and outer/inner lips in real time."],
-              ["Global Score & Certainty %", "Combines verified claim accuracy with visual & vocal micro-cues into one calibrated Global Truth Score."],
             ].map(([heading, desc]) => (
               <div key={heading} className="rounded-xl border border-border/70 bg-card/60 p-4 space-y-1">
                 <div className="flex items-center gap-1.5 font-heading font-semibold text-foreground">
