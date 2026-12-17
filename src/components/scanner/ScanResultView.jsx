@@ -1,0 +1,74 @@
+import { Link } from "@tanstack/react-router";
+import { Copy, ExternalLink, RotateCcw, ShieldAlert } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import VerdictGauge from "@/components/scanner/VerdictGauge";
+import FrameTimelinePanel from "@/components/scanner/FrameTimelinePanel";
+import IndicatorsList from "@/components/scanner/IndicatorsList";
+
+export default function ScanResultView({ scan, onReset, showDossierLink = false }) {
+  if (!scan) return null;
+
+  const handleCopy = async () => {
+    const text = [
+      `Are You A Liar? — Forensic Report`,
+      `Title: ${scan.title}`,
+      `Verdict: ${String(scan.verdict || "").toUpperCase()}`,
+      `Deception Probability: ${scan.deception_probability}%`,
+      `Analysis Certainty: ${scan.certainty_score}%`,
+      `Summary: ${scan.summary}`,
+      `Lip-Reading Notes: ${scan.lip_reading_notes}`,
+    ].join("\n");
+    await navigator.clipboard.writeText(text);
+    toast.success("Forensic report copied to clipboard");
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-heading text-xl font-bold tracking-tight text-foreground">
+            {scan.title}
+          </h2>
+          <p className="font-mono text-xs uppercase text-muted-foreground">
+            MODALITY: {scan.modality} · REPORT ID: {String(scan.id || "").slice(0, 10)}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={handleCopy}>
+            <Copy className="mr-1.5 h-3.5 w-3.5" />
+            Copy Report
+          </Button>
+          {showDossierLink && scan.id && (
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/scans/$scanId" params={{ scanId: scan.id }}>
+                <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
+                Full Dossier
+              </Link>
+            </Button>
+          )}
+          {onReset && (
+            <Button size="sm" onClick={onReset}>
+              <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+              New Scan
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <VerdictGauge scan={scan} />
+      <FrameTimelinePanel frames={scan.frame_timeline || []} />
+      <IndicatorsList scan={scan} />
+
+      <div className="flex items-start gap-2.5 rounded-xl border border-border/70 bg-secondary/40 p-3.5 text-xs text-muted-foreground">
+        <ShieldAlert className="h-4 w-4 shrink-0 text-caution mt-0.5" />
+        <p>
+          Probabilistic AI behavioral assessment for investigative insight and entertainment. Micro-expressions,
+          lip tension, and vocal stress can also reflect fatigue, anxiety, or medical factors and are not legally
+          admissible polygraph proof.
+        </p>
+      </div>
+    </div>
+  );
+}

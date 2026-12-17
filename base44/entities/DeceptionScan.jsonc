@@ -1,0 +1,143 @@
+{
+  "name": "DeceptionScan",
+  "type": "object",
+  "properties": {
+    "title": {
+      "type": "string"
+    },
+    "subject_claim": {
+      "type": "string"
+    },
+    "modality": {
+      "type": "string",
+      "enum": [
+        "video",
+        "image",
+        "voice"
+      ],
+      "enumColors": [
+        "blue",
+        "purple",
+        "green"
+      ],
+      "default": "video"
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "truthful",
+        "inconclusive",
+        "deceptive"
+      ],
+      "enumColors": [
+        "green",
+        "yellow",
+        "red"
+      ],
+      "default": "inconclusive"
+    },
+    "deception_probability": {
+      "type": "number"
+    },
+    "certainty_score": {
+      "type": "number"
+    },
+    "lip_reading_score": {
+      "type": "number"
+    },
+    "micro_expression_score": {
+      "type": "number"
+    },
+    "gaze_score": {
+      "type": "number"
+    },
+    "vocal_score": {
+      "type": "number"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "lip_reading_notes": {
+      "type": "string"
+    },
+    "transcript": {
+      "type": "string"
+    },
+    "key_indicators": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "signal": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string"
+          },
+          "explanation": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "frame_timeline": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "frame_index": {
+            "type": "number"
+          },
+          "timestamp_sec": {
+            "type": "number"
+          },
+          "tension_score": {
+            "type": "number"
+          },
+          "lip_cue": {
+            "type": "string"
+          },
+          "expression_note": {
+            "type": "string"
+          },
+          "thumbnail_url": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "quality_factors": {
+      "type": "object",
+      "properties": {
+        "lighting": {
+          "type": "string"
+        },
+        "face_visibility": {
+          "type": "string"
+        },
+        "lip_clarity": {
+          "type": "string"
+        },
+        "audio_clarity": {
+          "type": "string"
+        }
+      }
+    },
+    "frame_count": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "title",
+    "modality",
+    "verdict",
+    "deception_probability",
+    "certainty_score"
+  ]
+}
