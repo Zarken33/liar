@@ -8,6 +8,9 @@
     "subject_claim": {
       "type": "string"
     },
+    "known_facts": {
+      "type": "string"
+    },
     "modality": {
       "type": "string",
       "enum": [
@@ -39,6 +42,9 @@
     "deception_probability": {
       "type": "number"
     },
+    "global_truth_score": {
+      "type": "number"
+    },
     "certainty_score": {
       "type": "number"
     },
@@ -62,6 +68,35 @@
     },
     "transcript": {
       "type": "string"
+    },
+    "statement_breakdown": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "number"
+          },
+          "statement": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string"
+          },
+          "truth_score": {
+            "type": "number"
+          },
+          "certainty": {
+            "type": "number"
+          },
+          "evidence_type": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
     },
     "key_indicators": {
       "type": "array",

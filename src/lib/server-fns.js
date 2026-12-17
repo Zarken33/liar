@@ -3,7 +3,8 @@ import { z } from "zod";
 
 const AnalyzeInputSchema = z.object({
   title: z.string().trim().min(1).max(120),
-  subject_claim: z.string().trim().max(500).optional().default(""),
+  subject_claim: z.string().trim().max(600).optional().default(""),
+  known_facts: z.string().trim().max(1200).optional().default(""),
   modality: z.enum(["video", "image", "voice"]),
   frame_urls: z.array(z.string().url().max(2000)).max(6).optional().default([]),
   frame_timestamps: z.array(z.number().min(0).max(36000)).max(6).optional().default([]),
@@ -53,35 +54,41 @@ const ANALYSIS_JSON_SCHEMA = {
     },
     deception_probability: {
       type: "number",
-      description: "0 to 100 probability that the subject is being deceptive",
+      description: "0 to 100 overall probability that the subject is being deceptive",
+    },
+    global_truth_score: {
+      type: "number",
+      description: "0 to 100 overall global truthfulness score combining statement-by-statement fact checks and behavioral cues",
     },
     certainty_score: {
       type: "number",
-      description: "0 to 100 reliability/certainty percentage based on media clarity, visibility, and signal convergence",
+      description: "0 to 100 reliability/certainty percentage based on media clarity, fact verifiability, and signal convergence",
     },
-    lip_reading_score: {
-      type: "number",
-      description: "0 to 100 oral/lip deception stress score (0 if no face/lips visible)",
-    },
-    micro_expression_score: {
-      type: "number",
-      description: "0 to 100 facial micro-expression stress score",
-    },
-    gaze_score: {
-      type: "number",
-      description: "0 to 100 eye/gaze tension score",
-    },
-    vocal_score: {
-      type: "number",
-      description: "0 to 100 vocal and linguistic deception stress score",
-    },
-    summary: {
-      type: "string",
-      description: "Clear 2-3 sentence executive verdict explaining the main behavioral evidence",
-    },
-    lip_reading_notes: {
-      type: "string",
-      description: "Detailed observations of lip compression, pursed lips, asymmetric smirk, lip-speech mismatch, jaw tension, or mouth micro-movements across frames",
+    lip_reading_score: { type: "number" },
+    micro_expression_score: { type: "number" },
+    gaze_score: { type: "number" },
+    vocal_score: { type: "number" },
+    summary: { type: "string" },
+    lip_reading_notes: { type: "string" },
+    statement_breakdown: {
+      type: "array",
+      description: "Atomic statement-by-statement truth/false breakdown of every factual claim spoken or entered",
+      items: {
+        type: "object",
+        properties: {
+          index: { type: "number" },
+          statement: { type: "string" },
+          verdict: { type: "string", enum: ["true", "false", "unverified"] },
+          truth_score: { type: "number" },
+          certainty: { type: "number" },
+          evidence_type: {
+            type: "string",
+            enum: ["visual_check", "fact_check", "context_check", "behavioral"],
+          },
+          reason: { type: "string" },
+        },
+        required: ["index", "statement", "verdict", "truth_score", "certainty", "evidence_type", "reason"],
+      },
     },
     key_indicators: {
       type: "array",
@@ -124,6 +131,7 @@ const ANALYSIS_JSON_SCHEMA = {
   required: [
     "verdict",
     "deception_probability",
+    "global_truth_score",
     "certainty_score",
     "lip_reading_score",
     "micro_expression_score",
@@ -131,6 +139,7 @@ const ANALYSIS_JSON_SCHEMA = {
     "vocal_score",
     "summary",
     "lip_reading_notes",
+    "statement_breakdown",
     "key_indicators",
     "frame_analysis",
     "quality_factors",
@@ -198,43 +207,67 @@ export const analyzeDeception = createServerFn({ method: "POST" })
       }
     }
 
+    const combinedTextToFactCheck = [transcript, data.subject_claim].filter(Boolean).join(" | ");
     const frameDescriptions = data.frame_timestamps
       .map((ts, idx) => `Frame ${idx + 1} at ${ts.toFixed(2)}s`)
       .join(", ");
 
     const prompt = [
-      "You are an expert forensic behavioral analyst specializing in FACS micro-expression analysis, lip-reading & oral micro-cues, ocular/gaze tension, and forensic statement/vocal-linguistic analysis.",
-      `Analysis Modality: ${data.modality.toUpperCase()}.`,
-      data.subject_claim ? `Subject's Claim / Question Being Tested: "${data.subject_claim}"` : "No explicit claim provided; evaluate general stress, incongruence, and concealment cues.",
-      data.frame_urls.length > 0
-        ? `Attached visual frames (${data.frame_urls.length} chronological frames): ${frameDescriptions || "Sequential frames"}. Examine EACH frame carefully in chronological order for frame-by-frame deltas.`
-        : "No visual frames attached (voice/text-only analysis).",
-      transcript
-        ? `Spoken Transcript: "${transcript}"`
-        : "No spoken audio transcript available.",
+      "You are an expert forensic behavioral analyst AND rigorous fact-checker specializing in:",
+      "A) Statement-by-statement factual verification (real-world web facts, visual camera evidence, and known context).",
+      "B) FACS micro-expression analysis, lip-reading & oral micro-cues, ocular/gaze tension, and vocal-linguistic deception analysis.",
       "",
-      "INSTRUCTIONS:",
-      "1. LIP READING & ORAL CUES: Analyze lip compression (disappearing lips), pursed lips, unilateral lip-corner pull (duping delight/contempt), lip biting/licking, jaw clenching, and whether lip posture matches the spoken claim.",
-      "2. FRAME-BY-FRAME MICRO-EXPRESSIONS: Track emotional leakage across frames (0-based frame_index matching each attached image). Note brow furrowing, nostril flare, asymmetry, and rapid transitions.",
-      "3. OCULAR & GAZE SIGNALS: Evaluate eyelid tension, gaze aversion, blink suppression/bursts, and stare rigidity.",
-      "4. VOCAL & LINGUISTIC SIGNALS: If transcript is present, detect hedging ('honestly', 'to tell you the truth'), distancing pronouns, non-contracted denials, excessive qualifiers, or narrative evasion.",
-      "5. CALIBRATED CERTAINTY SCORE: Be honest and rigorous with certainty_score (0-100). Lower certainty if lighting is poor, face/lips are occluded or blurry, only 1 modality is present, or signals are ambiguous. Higher certainty (75-94%) when multiple crisp frames + clear lips + transcript converge.",
-      "6. VERDICT RULES: deception_probability >= 62 => 'deceptive'; <= 38 => 'truthful'; 39-61 => 'inconclusive'.",
-      "7. Return strictly valid JSON matching the schema. Include 3 to 6 concrete key_indicators.",
+      `Analysis Modality: ${data.modality.toUpperCase()}.`,
+      data.subject_claim ? `Subject's Claim / Question Being Tested: "${data.subject_claim}"` : "No separate question provided.",
+      data.known_facts ? `GROUND-TRUTH KNOWN FACTS / CONTEXT PROVIDED BY INVESTIGATOR: "${data.known_facts}"` : "No extra investigator ground-truth facts provided.",
+      transcript ? `SPOKEN SPEECH TRANSCRIPT: "${transcript}"` : "No spoken audio transcript provided.",
+      data.frame_urls.length > 0
+        ? `Attached visual frames (${data.frame_urls.length} chronological frames): ${frameDescriptions || "Sequential frames"}. Examine EACH frame carefully for visual fact checks (e.g., speaker's apparent gender/setting/objects vs what they claim) AND lip/micro-expression cues.`
+        : "No visual frames attached.",
+      "",
+      "CRITICAL INSTRUCTIONS FOR STATEMENT-BY-STATEMENT BREAKDOWN:",
+      "1. Split the spoken transcript (or subject_claim if no transcript) into EVERY distinct atomic factual claim/statement in order (index 1, 2, 3...).",
+      "   For example, 'I am a woman, my name is Mickael, I play the piano, and I love playing GTA 6' splits into 4 separate items in statement_breakdown.",
+      "2. For EACH statement, evaluate whether it is 'true', 'false', or 'unverified':",
+      "   - First check GROUND-TRUTH KNOWN FACTS if provided (evidence_type: 'context_check'). If a claim directly contradicts known facts (e.g., claims to play a console game when known facts say they don't own that console), mark it 'false' and explain why!",
+      "   - Second check VISUAL EVIDENCE from the attached frames if available (evidence_type: 'visual_check'). For example, if the speaker says 'I am a woman' while clearly appearing as a man on camera, or describes a wrong shirt/room, mark it 'false' and explain!",
+      "   - Third check REAL-WORLD FACTS using live web knowledge (evidence_type: 'fact_check'). For example, impossible dates, unreleased products/games, wrong geography/history, etc.",
+      "   - Fourth check BEHAVIORAL & LINGUISTIC SIGNALS (evidence_type: 'behavioral'): hedging, distancing, lip compression, micro-tension. If a personal claim has no contradicting fact or visual mismatch and shows calm/consistent signals, mark 'true' or 'unverified' honestly with calibrated certainty.",
+      "3. Compute global_truth_score (0-100) and deception_probability (0-100, roughly 100 - global_truth_score) by weighting the verified true vs false statements AND the lip/micro-expression/vocal scores.",
+      "4. Also complete lip_reading_notes, frame_analysis (0-based frame_index matching each attached image), key_indicators (3-6 items), quality_factors, and calibrated certainty_score (0-100).",
+      "5. VERDICT RULES: deception_probability >= 60 => 'deceptive'; <= 38 => 'truthful'; 39-59 => 'inconclusive'.",
+      combinedTextToFactCheck ? "Return a complete statement_breakdown array with at least 1 entry per claim." : "If no speech or claim exists, return an empty statement_breakdown array.",
     ].join("\n");
 
     const llmResult = await base44.asServiceRole.integrations.Core.InvokeLLM({
       prompt,
       file_urls: data.frame_urls.length > 0 ? data.frame_urls : undefined,
+      add_context_from_internet: Boolean(combinedTextToFactCheck),
+      model: "gemini_3_8_flash",
       response_json_schema: ANALYSIS_JSON_SCHEMA,
     });
 
+    const rawStatements = Array.isArray(llmResult?.statement_breakdown) ? llmResult.statement_breakdown : [];
+    const statementBreakdown = rawStatements.slice(0, 15).map((item, idx) => ({
+      index: Number(item?.index) || idx + 1,
+      statement: String(item?.statement || "").trim(),
+      verdict:
+        item?.verdict === "true" || item?.verdict === "false" || item?.verdict === "unverified"
+          ? item.verdict
+          : "unverified",
+      truth_score: clampScore(item?.truth_score, item?.verdict === "true" ? 85 : item?.verdict === "false" ? 15 : 50),
+      certainty: clampScore(item?.certainty, 70),
+      evidence_type: String(item?.evidence_type || "behavioral"),
+      reason: String(item?.reason || "Evaluated against available speech and visual cues."),
+    }));
+
     const deceptionProbability = clampScore(llmResult?.deception_probability, 50);
-    const certaintyScore = clampScore(llmResult?.certainty_score, 60);
+    const globalTruthScore = clampScore(llmResult?.global_truth_score, 100 - deceptionProbability);
+    const certaintyScore = clampScore(llmResult?.certainty_score, 65);
     const verdict =
       llmResult?.verdict === "truthful" || llmResult?.verdict === "deceptive" || llmResult?.verdict === "inconclusive"
         ? llmResult.verdict
-        : deceptionProbability >= 62
+        : deceptionProbability >= 60
           ? "deceptive"
           : deceptionProbability <= 38
             ? "truthful"
@@ -256,17 +289,20 @@ export const analyzeDeception = createServerFn({ method: "POST" })
     const recordPayload = {
       title: data.title,
       subject_claim: data.subject_claim || "",
+      known_facts: data.known_facts || "",
       modality: data.modality,
       verdict,
       deception_probability: deceptionProbability,
+      global_truth_score: globalTruthScore,
       certainty_score: certaintyScore,
       lip_reading_score: clampScore(llmResult?.lip_reading_score, data.modality === "voice" ? 0 : deceptionProbability),
       micro_expression_score: clampScore(llmResult?.micro_expression_score, data.modality === "voice" ? 0 : deceptionProbability),
       gaze_score: clampScore(llmResult?.gaze_score, data.modality === "voice" ? 0 : deceptionProbability),
       vocal_score: clampScore(llmResult?.vocal_score, transcript ? deceptionProbability : 0),
-      summary: String(llmResult?.summary || "Behavioral scan completed."),
+      summary: String(llmResult?.summary || "Behavioral and fact-check scan completed."),
       lip_reading_notes: String(llmResult?.lip_reading_notes || "No visual lip stream available for this scan."),
       transcript,
+      statement_breakdown: statementBreakdown,
       key_indicators: Array.isArray(llmResult?.key_indicators) ? llmResult.key_indicators.slice(0, 8) : [],
       frame_timeline: frameTimeline,
       quality_factors: {

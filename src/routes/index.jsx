@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { Activity, ImageIcon, Loader2, Mic, Radio, ScanFace, Sparkles, Video } from "lucide-react";
+import { Activity, ImageIcon, ListChecks, Loader2, Mic, Radio, ScanFace, Sparkles, Video } from "lucide-react";
 import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
 import { analyzeDeception } from "@/lib/server-fns";
@@ -16,22 +16,23 @@ import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/")({
   head: () => ({
-    meta: [{ title: "Are You A Liar? — Live Webcam & Multi-Modal Lie Detector" }],
+    meta: [{ title: "Are You A Liar? — Motion-Capture & Statement Fact-Check Lie Detector" }],
   }),
   component: ScannerHomePage,
 });
 
 const MODES = [
-  { id: "live", label: "Live Webcam", sub: "Real-time polygraph HUD", icon: Radio },
-  { id: "video", label: "Video & Lips", sub: "Animated HUD + frames", icon: Video },
+  { id: "live", label: "Live Webcam", sub: "68-pt mocap + live odds", icon: Radio },
+  { id: "video", label: "Video & Lips", sub: "Mocap HUD + frames", icon: Video },
+  { id: "voice", label: "Voice & Facts", sub: "Statement breakdown", icon: Mic },
   { id: "image", label: "Photo / Face", sub: "Single-frame micro-cues", icon: ImageIcon },
-  { id: "voice", label: "Voice & Speech", sub: "Audio stress + transcript", icon: Mic },
 ];
 
 function ScannerHomePage() {
   const [modality, setModality] = useState("live");
   const [title, setTitle] = useState("");
   const [subjectClaim, setSubjectClaim] = useState("");
+  const [knownFacts, setKnownFacts] = useState("");
   const [videoFrames, setVideoFrames] = useState([]);
   const [videoAudioFile, setVideoAudioFile] = useState(null);
   const [imageFrame, setImageFrame] = useState(null);
@@ -49,6 +50,14 @@ function ScannerHomePage() {
     (modality === "image" && Boolean(imageFrame)) ||
     (modality === "voice" && (Boolean(voiceAudioFile) || manualTranscript.trim().length > 5));
 
+  const handleLoadFactDemo = () => {
+    setModality("voice");
+    setTitle("Mickael 4-Claim Fact Check Demo");
+    setManualTranscript("I am a woman, my name is Mickael, I play the piano, and I love playing GTA 6.");
+    setKnownFacts("Subject is a man named Mickael, plays the piano, and does not own a PlayStation.");
+    toast.success("Loaded 4-claim demo — click Run Statement Fact-Check & Deception Scan!");
+  };
+
   const handleReset = () => {
     setResult(null);
     setVideoFrames([]);
@@ -58,6 +67,7 @@ function ScannerHomePage() {
     setManualTranscript("");
     setTitle("");
     setSubjectClaim("");
+    setKnownFacts("");
   };
 
   const handleAnalyze = async () => {
@@ -80,7 +90,7 @@ function ScannerHomePage() {
           }
         }
         if (videoAudioFile && videoAudioFile.size <= 24 * 1024 * 1024) {
-          setStageText("Uploading audio track for speech-lip alignment...");
+          setStageText("Uploading audio track for speech transcription & fact-checking...");
           try {
             const uploadedAudio = await base44.integrations.Core.UploadPublicFile({ file: videoAudioFile });
             if (uploadedAudio?.file_url) audioUrl = uploadedAudio.file_url;
@@ -96,20 +106,21 @@ function ScannerHomePage() {
           frameTimestamps.push(0);
         }
       } else if (modality === "voice" && voiceAudioFile) {
-        setStageText("Uploading voice sample for transcription & stress scan...");
+        setStageText("Uploading voice sample for transcription & statement-by-statement fact-check...");
         const uploadedAudio = await base44.integrations.Core.UploadPublicFile({ file: voiceAudioFile });
         if (uploadedAudio?.file_url) audioUrl = uploadedAudio.file_url;
       }
 
-      setStageText("Analyzing lip movements, micro-expressions, and certainty score...");
+      setStageText("Breaking down every statement (TRUE/FALSE), checking facts, lip cues & Global Score...");
       const defaultTitle =
         title.trim() ||
-        `${modality === "video" ? "Video Lip Scan" : modality === "image" ? "Face Micro-Scan" : "Voice Stress Scan"} — ${new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC`;
+        `${modality === "video" ? "Video Lip & Fact Scan" : modality === "image" ? "Face Micro-Scan" : "Voice Statement Fact-Check"} — ${new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC`;
 
       const scan = await runAnalysis({
         data: {
           title: defaultTitle,
           subject_claim: subjectClaim.trim(),
+          known_facts: knownFacts.trim(),
           modality,
           frame_urls: frameUrls,
           frame_timestamps: frameTimestamps,
@@ -119,7 +130,7 @@ function ScannerHomePage() {
       });
 
       setResult(scan);
-      toast.success("Deception analysis complete and saved to Case History");
+      toast.success("Statement-by-statement breakdown & deception dossier saved!");
     } catch (err) {
       toast.error(err?.message || "Analysis failed. Please check your media and try again.");
     } finally {
@@ -135,17 +146,23 @@ function ScannerHomePage() {
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-primary">
               <Sparkles className="h-3 w-3" />
-              Live Webcam Polygraph · Animated Lip Tracking · Real-Time Odds
+              Real-Time 68-Point Mocap · Statement-by-Statement Fact Check · Global Score
             </div>
             <h1 className="font-heading text-2xl sm:text-3xl font-bold tracking-tight">
               Are You A Liar?
             </h1>
             <p className="max-w-2xl text-xs sm:text-sm text-muted-foreground">
-              Watch live webcam feeds or uploaded videos with animated lip-tracking HUDs, live Truth vs. Lie
-              probabilities, odds ratios, and calibrated{" "}
-              <span className="text-foreground font-medium">Certainty Percentages</span>.
+              Track facial &amp; lip motion capture in real time on live webcam or video, and break down spoken
+              statements one by one into <span className="text-truth font-semibold">TRUE</span> vs.{" "}
+              <span className="text-deception font-semibold">FALSE</span> with a calibrated Global Score.
             </p>
           </div>
+          {!result && (
+            <Button type="button" variant="secondary" size="sm" onClick={handleLoadFactDemo} className="shrink-0">
+              <ListChecks className="mr-1.5 h-4 w-4 text-primary" />
+              Try 4-Claim Fact Demo
+            </Button>
+          )}
         </div>
       </section>
 
@@ -178,15 +195,27 @@ function ScannerHomePage() {
           </div>
 
           <div className="rounded-2xl border border-border bg-card p-4 sm:p-6 space-y-5">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-muted-foreground">
-                  Question or Claim Being Tested (Boosts Certainty %)
+                  Question Being Asked (Optional)
                 </label>
                 <Input
                   value={subjectClaim}
                   onChange={(e) => setSubjectClaim(e.target.value)}
-                  placeholder='e.g. "Did you send that message last night?"'
+                  placeholder='e.g. "Tell me 4 facts about yourself"'
+                  disabled={isAnalyzing}
+                  className="bg-background/70"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">
+                  Known Ground-Truth Facts (Optional)
+                </label>
+                <Input
+                  value={knownFacts}
+                  onChange={(e) => setKnownFacts(e.target.value)}
+                  placeholder='e.g. "Man named Mickael, plays piano, no PlayStation"'
                   disabled={isAnalyzing}
                   className="bg-background/70"
                 />
@@ -198,7 +227,7 @@ function ScannerHomePage() {
                 <Input
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Live Interview #1"
+                  placeholder="e.g. Live Interrogation #1"
                   disabled={isAnalyzing}
                   className="bg-background/70"
                 />
@@ -208,6 +237,7 @@ function ScannerHomePage() {
             {modality === "live" && (
               <LiveWebcamScanner
                 subjectClaim={subjectClaim}
+                knownFacts={knownFacts}
                 title={title}
                 onSavedDossier={(scan) => setResult(scan)}
               />
@@ -246,7 +276,7 @@ function ScannerHomePage() {
                 <Loader2 className="h-5 w-5 animate-spin text-primary shrink-0" />
                 <div className="space-y-0.5">
                   <div className="font-mono text-xs font-semibold uppercase text-primary">
-                    FORENSIC SCAN IN PROGRESS
+                    FORENSIC FACT-CHECK &amp; BIOMETRIC SCAN IN PROGRESS
                   </div>
                   <div className="text-xs text-muted-foreground">{stageText}</div>
                 </div>
@@ -264,12 +294,12 @@ function ScannerHomePage() {
                 {isAnalyzing ? (
                   <>
                     <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                    Analyzing Behavioral Signals...
+                    Verifying Facts &amp; Analyzing Signals...
                   </>
                 ) : (
                   <>
                     <ScanFace className="mr-2 h-5 w-5" />
-                    {modality === "video" ? "Run Full Multi-Frame Forensic Dossier" : "Run Deception Analysis"}
+                    Run Statement Fact-Check &amp; Deception Scan
                   </>
                 )}
               </Button>
@@ -278,9 +308,9 @@ function ScannerHomePage() {
 
           <div className="grid gap-3 sm:grid-cols-3 text-xs">
             {[
-              ["Live Animated Lip HUD", "Real-time lip contour & velocity bars animate as the subject speaks on live webcam or uploaded video."],
-              ["Truth vs. Lie Odds Ratio", "Instant split-bar probabilities (e.g. 74% Truth vs 26% Lie · 2.8:1) with scrolling polygraph trace."],
-              ["Calibrated Certainty %", "Reports exact reliability based on lighting, lip visibility, audio clarity, and AI pulse convergence."],
+              ["Statement-by-Statement Verdict", "Splits multi-claim speech into individual facts and grades each TRUE or FALSE with clear reasoning."],
+              ["Real-Time 68-Pt Mocap Mesh", "Draws a live motion-capture wireframe tracking jawline, eyes, brows, and outer/inner lips in real time."],
+              ["Global Score & Certainty %", "Combines verified claim accuracy with visual & vocal micro-cues into one calibrated Global Truth Score."],
             ].map(([heading, desc]) => (
               <div key={heading} className="rounded-xl border border-border/70 bg-card/60 p-4 space-y-1">
                 <div className="flex items-center gap-1.5 font-heading font-semibold text-foreground">

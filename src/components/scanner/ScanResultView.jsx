@@ -3,6 +3,7 @@ import { Copy, ExternalLink, RotateCcw, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import VerdictGauge from "@/components/scanner/VerdictGauge";
+import StatementBreakdownPanel from "@/components/scanner/StatementBreakdownPanel";
 import FrameTimelinePanel from "@/components/scanner/FrameTimelinePanel";
 import IndicatorsList from "@/components/scanner/IndicatorsList";
 
@@ -10,15 +11,28 @@ export default function ScanResultView({ scan, onReset, showDossierLink = false 
   if (!scan) return null;
 
   const handleCopy = async () => {
+    const statementsText = Array.isArray(scan.statement_breakdown)
+      ? scan.statement_breakdown
+          .map(
+            (s) =>
+              `  ${s.index}. [${String(s.verdict).toUpperCase()}] "${s.statement}" — ${s.reason} (${s.certainty}% certainty)`,
+          )
+          .join("\n")
+      : "";
+
     const text = [
       `Are You A Liar? — Forensic Report`,
       `Title: ${scan.title}`,
       `Verdict: ${String(scan.verdict || "").toUpperCase()}`,
+      `Global Truth Score: ${scan.global_truth_score ?? 100 - (scan.deception_probability || 0)}%`,
       `Deception Probability: ${scan.deception_probability}%`,
       `Analysis Certainty: ${scan.certainty_score}%`,
       `Summary: ${scan.summary}`,
+      statementsText ? `Statement Breakdown:\n${statementsText}` : "",
       `Lip-Reading Notes: ${scan.lip_reading_notes}`,
-    ].join("\n");
+    ]
+      .filter(Boolean)
+      .join("\n");
     await navigator.clipboard.writeText(text);
     toast.success("Forensic report copied to clipboard");
   };
@@ -58,15 +72,19 @@ export default function ScanResultView({ scan, onReset, showDossierLink = false 
       </div>
 
       <VerdictGauge scan={scan} />
+      <StatementBreakdownPanel
+        statements={scan.statement_breakdown || []}
+        globalTruthScore={scan.global_truth_score}
+      />
       <FrameTimelinePanel frames={scan.frame_timeline || []} />
       <IndicatorsList scan={scan} />
 
       <div className="flex items-start gap-2.5 rounded-xl border border-border/70 bg-secondary/40 p-3.5 text-xs text-muted-foreground">
         <ShieldAlert className="h-4 w-4 shrink-0 text-caution mt-0.5" />
         <p>
-          Probabilistic AI behavioral assessment for investigative insight and entertainment. Micro-expressions,
-          lip tension, and vocal stress can also reflect fatigue, anxiety, or medical factors and are not legally
-          admissible polygraph proof.
+          Probabilistic AI behavioral &amp; fact-check assessment for investigative insight and entertainment.
+          Micro-expressions, lip tension, and vocal stress can also reflect fatigue or anxiety and are not
+          legally admissible polygraph proof.
         </p>
       </div>
     </div>
