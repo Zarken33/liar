@@ -231,6 +231,7 @@ export default function UrlScannerPanel({ knownFacts, customTitle, onOpenScanDos
               analyzing={liveRunning}
               stageText={liveStage}
               onOpenFullReport={() => liveScan && onOpenScanDossier?.(liveScan)}
+              onUpgradedScan={(fullScan) => onOpenScanDossier?.(fullScan)}
             />
           )}
         </div>

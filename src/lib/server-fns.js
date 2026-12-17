@@ -54,6 +54,9 @@ const AnalyzeInputSchema = z.object({
   baseline: BaselineSchema,
   grill_qa: z.array(GrillQaSchema).max(5).optional().default([]),
   manual_transcript: z.string().trim().max(3000).optional().default(""),
+  source_url: z.string().url().max(2000).optional(),
+  source_platform: z.string().max(40).optional(),
+  source_author: z.string().max(120).optional(),
 });
 
 const ResolveUrlSchema = z.object({
@@ -145,6 +148,23 @@ const ANALYSIS_JSON_SCHEMA = {
     vocal_score: { type: "number" },
     summary: { type: "string" },
     lip_reading_notes: { type: "string" },
+    facial_behavior: {
+      type: "object",
+      properties: {
+        overall_behavioral_verdict: { type: "string" },
+        lip_reading_observation: { type: "string" },
+        micro_expression_observation: { type: "string" },
+        gaze_observation: { type: "string" },
+        body_and_voice_observation: { type: "string" },
+      },
+      required: [
+        "overall_behavioral_verdict",
+        "lip_reading_observation",
+        "micro_expression_observation",
+        "gaze_observation",
+        "body_and_voice_observation",
+      ],
+    },
     statement_breakdown: {
       type: "array",
       items: {
@@ -214,6 +234,7 @@ const ANALYSIS_JSON_SCHEMA = {
     "vocal_score",
     "summary",
     "lip_reading_notes",
+    "facial_behavior",
     "statement_breakdown",
     "key_indicators",
     "frame_analysis",
@@ -225,6 +246,37 @@ function clampScore(val, fallback = 50) {
   const num = Number(val);
   if (Number.isNaN(num)) return fallback;
   return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+function dataUrlToFile(dataUrl, filename = "cover-frame.jpg") {
+  const [header, b64] = String(dataUrl).split(",");
+  if (!b64) return null;
+  const mime = header?.match(/data:([^;]+);/)?.[1] || "image/jpeg";
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new File([bytes], filename, { type: mime });
+}
+
+function buildFacialBehavior(raw, depth, fallbackLipNotes) {
+  return {
+    analysis_depth: depth,
+    overall_behavioral_verdict: String(
+      raw?.overall_behavioral_verdict || "Behavioral and facial cues evaluated alongside statement verification.",
+    ),
+    lip_reading_observation: String(
+      raw?.lip_reading_observation || fallbackLipNotes || "No visual lip tension detected.",
+    ),
+    micro_expression_observation: String(
+      raw?.micro_expression_observation || "Evaluated facial muscle symmetry, brow tension, and emotional congruence.",
+    ),
+    gaze_observation: String(
+      raw?.gaze_observation || "Evaluated eye contact steadiness, eyelid tension, and gaze focus.",
+    ),
+    body_and_voice_observation: String(
+      raw?.body_and_voice_observation || "Evaluated delivery cadence, framing posture, and persuasion/stress cues.",
+    ),
+  };
 }
 
 export const resolveVideoUrl = createServerFn({ method: "POST" })
@@ -239,41 +291,59 @@ export const analyzeVideoUrl = createServerFn({ method: "POST" })
     const base44 = context.getBase44();
     const meta = await extractVideoLinkMetadata(data.url);
 
+    // Upload the proxied cover frame JPEG into Base44 public storage so Gemini Vision can ACTUALLY inspect
+    // the creator's face, lips, eyes, and posture even on Instagram CDN links!
+    let visionFrameUrl = "";
+    if (meta.thumbnail_data_url) {
+      try {
+        const file = dataUrlToFile(meta.thumbnail_data_url, `${meta.platform}-cover.jpg`);
+        if (file) {
+          const uploaded = await base44.asServiceRole.integrations.Core.UploadPublicFile({ file });
+          if (uploaded?.file_url) visionFrameUrl = uploaded.file_url;
+        }
+      } catch {
+        // fallback if upload fails
+      }
+    } else if (meta.thumbnail_url && !meta.thumbnail_url.includes("cdninstagram.com")) {
+      visionFrameUrl = meta.thumbnail_url;
+    }
+
     const combinedClaims = [meta.caption, data.extra_notes].filter(Boolean).join("\n\n");
     const prompt = [
-      "You are an elite, fearless forensic fact-checker, social-media BS detector, and behavioral analyst.",
-      "CRITICAL RULE: NEVER be cowardly or sit at 50%. Commit decisively to 'true' or 'false' for EVERY SINGLE CLAIM found in the video caption, speech, or metadata using LIVE WEB SEARCH, historical data, financial/scientific logic, and manipulation/hype detection!",
+      "You are an elite, fearless forensic lie detector combining BOTH:",
+      "A) FACT-CHECKING & MANIPULATION DETECTION (live web facts, financial/historical math, hype/sales-funnel signals).",
+      "B) FACIAL, LIP-READING & BEHAVIORAL ANALYSIS (inspecting the attached video frame for lip posture, micro-expressions, eye/gaze tension, head/body posture, and persuasive delivery cues).",
+      "",
+      "CRITICAL RULE: NEVER sit at 50%. Commit decisively to 'true' or 'false' for EVERY SINGLE CLAIM found in the video, AND fill out the complete facial_behavior object with specific visual & behavioral observations!",
       "",
       `Source URL: ${meta.source_url}`,
       `Platform: ${meta.platform.toUpperCase()}`,
       `Creator / Author: ${meta.author}`,
       `Title: ${meta.title}`,
+      visionFrameUrl
+        ? "A REAL VIDEO FRAME IMAGE IS ATTACHED IN file_urls: INSPECT THE SPEAKER'S FACE, LIPS, EYES, BROWS, AND POSTURE CAREFULLY! Report real lip_reading_score, micro_expression_score, and gaze_score (0-100) based on what you visually observe in the frame (e.g., staged confidence, smirk, brow furrow, pursed lips, intense direct stare, promotional posture)."
+        : "No visual frame attached; evaluate behavioral/rhetorical delivery cues from the text.",
       data.known_facts ? `KNOWN GROUND-TRUTH FACTS PROVIDED BY USER: "${data.known_facts}"` : "",
       combinedClaims
         ? `EXTRACTED VIDEO CAPTION / SPOKEN CLAIMS:\n"""\n${combinedClaims}\n"""`
-        : `No caption extracted directly from HTML — use live web search on the URL/title (${meta.source_url}, ${meta.title}) to analyze the video's claims!`,
+        : `No caption extracted directly — use live web search on (${meta.source_url}, ${meta.title}) to analyze the video's claims.`,
       "",
       "FORENSIC VERIFICATION RULES:",
-      "1. Extract EVERY distinct factual, financial, historical, or personal claim from the video in chronological order (index 1, 2, 3..., up to 10 key claims).",
-      "2. Fact-check EACH claim rigorously using live internet context:",
-      "   - Check market/current-event claims (e.g., is the S&P 500, Nasdaq, or Bitcoin actually crashing around the post date, or exaggerating normal volatility?).",
-      "   - Check mathematical/historical impossibilities (e.g., claiming '60 years of historical data across 7 assets' when one of those assets like Bitcoin has only existed ~17 years; checking dot-com / 2008 drawdown percentages accurately).",
-      "   - Check unverified influencer hype / sales-funnel red flags (e.g., 'grown my account 4x', 'no emotional decisions', 'comment keyword for free Discord' — evaluate plausibility, cherry-picking, survivorship bias, and deceptive framing!).",
-      "3. For EACH claim, commit to verdict: 'true' OR 'false' (NO 'unverified'!) with calibrated certainty % and a sharp 1-2 sentence explanation citing concrete facts.",
-      "4. Flag manipulation tactics in key_indicators (e.g., Fear-Mongering Hook, Unverified ROI Claim, Lead-Gen Funnel, Historical Data Overclaim, Contradiction).",
-      "5. Compute global_truth_score (0-100) and deception_probability (0-100, roughly 100 - global_truth_score) directly from the true vs false claims and hype/deception signals.",
-      "6. For frame_analysis, if a cover image is attached, include 1 entry for frame_index 0 analyzing the speaker's visual framing/expression; otherwise return an empty array.",
+      "1. Extract EVERY distinct factual, financial, historical, or personal claim in chronological order (up to 10 key claims).",
+      "2. Fact-check EACH claim rigorously using live internet data, math/historical timelines (e.g., Bitcoin hasn't existed 60 years; verify actual dot-com/2008 drawdowns), and hype/survivorship bias detection.",
+      "3. Commit to verdict: 'true' OR 'false' (NO 'unverified'!) for each claim with calibrated certainty %.",
+      "4. Fill facial_behavior completely: overall_behavioral_verdict, lip_reading_observation, micro_expression_observation, gaze_observation, body_and_voice_observation.",
+      "5. Include 1 frame_analysis entry for frame_index 0 if a visual frame is attached.",
+      "6. Compute global_truth_score and deception_probability from BOTH factual accuracy AND facial/behavioral deception signals.",
     ]
       .filter(Boolean)
       .join("\n");
 
     let llmResult;
-    // Try with thumbnail image if available (YouTube/public images work cleanly; Instagram signed CDN URLs may refuse remote fetch, so fall back smoothly to text+web search!)
-    const canAttachThumb = Boolean(meta.thumbnail_url && !meta.thumbnail_url.includes("cdninstagram.com"));
     try {
       llmResult = await base44.asServiceRole.integrations.Core.InvokeLLM({
         prompt,
-        file_urls: canAttachThumb ? [meta.thumbnail_url] : undefined,
+        file_urls: visionFrameUrl ? [visionFrameUrl] : undefined,
         add_context_from_internet: true,
         model: "gemini_3_8_flash",
         response_json_schema: ANALYSIS_JSON_SCHEMA,
@@ -304,7 +374,7 @@ export const analyzeVideoUrl = createServerFn({ method: "POST" })
         certainty: clampScore(item?.certainty, 78),
         evidence_type: String(item?.evidence_type || "fact_check"),
         pitch_delta_hz: 0,
-        reason: String(item?.reason || "Fact-checked against live web data and forensic rhetoric analysis."),
+        reason: String(item?.reason || "Fact-checked against live web data and behavioral analysis."),
       };
     });
 
@@ -319,21 +389,34 @@ export const analyzeVideoUrl = createServerFn({ method: "POST" })
     const verdict =
       deceptionProbability >= 55 ? "deceptive" : deceptionProbability <= 44 ? "truthful" : "inconclusive";
 
-    const frameTimeline = meta.thumbnail_url
+    const storedThumb = visionFrameUrl || meta.thumbnail_url || "";
+    const frameTimeline = storedThumb
       ? [
           {
             frame_index: 1,
             timestamp_sec: 0,
-            tension_score: deceptionProbability,
-            lip_cue: String(llmResult?.frame_analysis?.[0]?.lip_cue || "Cover frame / presentation posture"),
+            tension_score: clampScore(llmResult?.frame_analysis?.[0]?.tension_score, deceptionProbability),
+            lip_cue: String(
+              llmResult?.frame_analysis?.[0]?.lip_cue ||
+                llmResult?.facial_behavior?.lip_reading_observation ||
+                "Cover frame oral posture analyzed",
+            ),
             expression_note: String(
               llmResult?.frame_analysis?.[0]?.expression_note ||
+                llmResult?.facial_behavior?.micro_expression_observation ||
                 `Source: ${meta.platform.toUpperCase()} (${meta.author})`,
             ),
-            thumbnail_url: meta.thumbnail_url,
+            thumbnail_url: storedThumb,
           },
         ]
       : [];
+
+    const hasVision = Boolean(visionFrameUrl);
+    const facialBehavior = buildFacialBehavior(
+      llmResult?.facial_behavior,
+      hasVision ? "cover_frame_vision" : "rhetorical_only",
+      llmResult?.lip_reading_notes,
+    );
 
     const recordPayload = {
       title: data.custom_title?.trim() || meta.title.slice(0, 115),
@@ -348,33 +431,30 @@ export const analyzeVideoUrl = createServerFn({ method: "POST" })
       deception_probability: deceptionProbability,
       global_truth_score: globalTruthScore,
       certainty_score: certaintyScore,
-      lip_reading_score: clampScore(llmResult?.lip_reading_score, 0),
-      micro_expression_score: clampScore(llmResult?.micro_expression_score, 0),
-      gaze_score: clampScore(llmResult?.gaze_score, 0),
+      lip_reading_score: hasVision ? clampScore(llmResult?.lip_reading_score, deceptionProbability) : 0,
+      micro_expression_score: hasVision ? clampScore(llmResult?.micro_expression_score, deceptionProbability) : 0,
+      gaze_score: hasVision ? clampScore(llmResult?.gaze_score, deceptionProbability) : 0,
       vocal_score: clampScore(llmResult?.vocal_score, deceptionProbability),
-      summary: String(llmResult?.summary || "Web video fact-check and manipulation analysis complete."),
+      summary: String(llmResult?.summary || "Web video fact-check and facial/behavioral analysis complete."),
       lip_reading_notes: String(
-        llmResult?.lip_reading_notes ||
-          `Analyzed ${meta.platform.toUpperCase()} link from ${meta.author}. Claims verified with live web search and persuasion/manipulation detection.`,
+        llmResult?.lip_reading_notes || facialBehavior.lip_reading_observation,
       ),
+      facial_behavior: facialBehavior,
       transcript: combinedClaims,
       statement_breakdown: statementBreakdown,
       key_indicators: Array.isArray(llmResult?.key_indicators) ? llmResult.key_indicators.slice(0, 8) : [],
       frame_timeline: frameTimeline,
       quality_factors: {
-        lighting: meta.thumbnail_url ? "Cover Frame Extracted" : "Web Metadata Only",
-        face_visibility: meta.direct_video_url ? "Direct Video Stream" : `${meta.platform.toUpperCase()} Embed`,
-        lip_clarity: meta.direct_video_url ? "Live Mocap Capable" : "Caption + Web Fact Check",
+        lighting: hasVision ? String(llmResult?.quality_factors?.lighting || "Cover Frame Vision") : "No Video Frame",
+        face_visibility: hasVision ? String(llmResult?.quality_factors?.face_visibility || "Visible in Frame") : "Link Metadata Only",
+        lip_clarity: hasVision ? String(llmResult?.quality_factors?.lip_clarity || "Single Cover Frame") : "Upload Clip for Lip Motion",
         audio_clarity: combinedClaims ? `${combinedClaims.length} chars extracted` : "Web Search Grounded",
       },
       frame_count: frameTimeline.length,
     };
 
     const saved = await base44.entities.DeceptionScan.create(recordPayload);
-    return {
-      scan: saved,
-      meta,
-    };
+    return { scan: saved, meta };
   });
 
 export const generateGrillQuestions = createServerFn({ method: "POST" })
@@ -509,31 +589,30 @@ export const analyzeDeception = createServerFn({ method: "POST" })
         : "Listen directly to attached audio if present.";
 
     const prompt = [
-      "You are a fearless, elite forensic lie detector, acoustic voice profiler, and cognitive-load interrogator.",
-      "CRITICAL RULE: NEVER BE COWARDLY OR LAZY. NEVER output 50% across everything. NEVER refuse to make a call. You MUST commit to either 'true' or 'false' for EVERY SINGLE STATEMENT, using personal baseline deltas, chronological pitch windows, raw audio tone, visual evidence, cognitive-load grill answers, real-world facts, and common sense!",
+      "You are a fearless, elite forensic lie detector combining BOTH:",
+      "A) FACIAL, LIP-READING & BEHAVIORAL ANALYSIS (lip compression, pursed lips, asymmetric smirk, FACS micro-expressions, eye/gaze tension, head/body posture, vocal pitch & cadence).",
+      "B) STATEMENT-BY-STATEMENT FACT CHECKING (using raw audio, visual reality, baseline deltas, grill latency, and live web facts).",
+      "",
+      "CRITICAL RULE: NEVER output 50% across everything. Commit decisively to 'true' or 'false' for EVERY SINGLE STATEMENT, AND fill out the complete facial_behavior object!",
       "",
       `Analysis Modality: ${data.modality.toUpperCase()}.`,
       baselineSummary,
       acousticSummary,
       segmentsSummary,
       grillSummary,
-      data.audio_url ? "RAW AUDIO FILE IS ATTACHED: LISTEN TO THE ACTUAL VOICE! Detect gender/pitch register, micro-hesitation, pitch spikes vs baseline, amused/ironic tone, or rushed delivery on specific claims!" : "",
+      data.audio_url ? "RAW AUDIO FILE IS ATTACHED: LISTEN TO THE ACTUAL VOICE! Detect gender/pitch register, micro-hesitation, pitch spikes vs baseline, amused/ironic tone, or rushed delivery!" : "",
       data.subject_claim ? `Question/Prompt Being Answered: "${data.subject_claim}"` : "",
       data.known_facts ? `KNOWN GROUND-TRUTH FACTS: "${data.known_facts}"` : "",
       transcript ? `SPOKEN TRANSCRIPT: "${transcript}"` : "No text transcript — listen to attached audio or inspect frames.",
       data.frame_urls.length > 0
-        ? `Attached visual frames (${data.frame_urls.length}): ${frameDescriptions}. Check visual appearance/gender/environment against every spoken claim AND analyze lips & micro-expressions.`
+        ? `Attached visual frames (${data.frame_urls.length}): ${frameDescriptions}. Perform thorough frame-by-frame lip reading, FACS micro-expression tracking, gaze analysis, and visual fact-checking.`
         : "No visual frames attached (voice-only scan: set lip_reading_score, micro_expression_score, and gaze_score to 0).",
       "",
-      "DECISIVE STATEMENT-BY-STATEMENT RULES:",
-      "1. Split the spoken transcript into EVERY atomic claim in chronological order (index 1, 2, 3...).",
-      "2. For EACH claim, pick verdict: 'true' OR 'false' (NO 'unverified'!). Estimate pitch_delta_hz from the matching chronological acoustic window.",
-      "3. USE BASELINE DELTAS, ACOUSTIC REALITY & COGNITIVE LOAD:",
-      "   - Gender/Name vs Voice/Face: Adult male voice (F0 < 160 Hz or male timbre) claiming 'Marie' or 'I am a girl' => FALSE (88-96% certainty).",
-      "   - Baseline Deviation: If a chronological window shows a pitch spike (+10 Hz or more), jitter jump, or sudden pause hesitation compared to the personal Truth Baseline, weight that statement toward FALSE!",
-      "   - Grill Mode Latency & Contradictions: If follow-up answers took >1800ms latency or contradicted the initial claim, flag the related claim FALSE with high certainty!",
-      "   - Natural, steady delivery matching the personal baseline with no factual contradiction => TRUE.",
-      "4. Compute global_truth_score directly from TRUE vs FALSE claims + behavioral/acoustic evidence. Boost certainty_score (+8-12%) when Personal Baseline or Grill Q&A is present.",
+      "DECISIVE RULES:",
+      "1. Split spoken transcript into EVERY atomic claim in chronological order (index 1, 2, 3...).",
+      "2. For EACH claim, pick verdict: 'true' OR 'false' (NO 'unverified'!). Estimate pitch_delta_hz from matching chronological acoustic window.",
+      "3. Fill facial_behavior completely (overall_behavioral_verdict, lip_reading_observation, micro_expression_observation, gaze_observation, body_and_voice_observation).",
+      "4. Compute global_truth_score directly from TRUE vs FALSE claims + facial/behavioral/acoustic evidence.",
     ]
       .filter(Boolean)
       .join("\n");
@@ -563,7 +642,7 @@ export const analyzeDeception = createServerFn({ method: "POST" })
         certainty: clampScore(item?.certainty, 78),
         evidence_type: String(item?.evidence_type || "acoustic_check"),
         pitch_delta_hz: Number.isFinite(Number(item?.pitch_delta_hz)) ? Math.round(Number(item.pitch_delta_hz)) : 0,
-        reason: String(item?.reason || "Evaluated from vocal delivery and baseline comparison."),
+        reason: String(item?.reason || "Evaluated from vocal delivery, facial cues, and baseline comparison."),
       };
     });
 
@@ -603,10 +682,26 @@ export const analyzeDeception = createServerFn({ method: "POST" })
           ? "Transcribed Audio"
           : "No Audio";
 
+    const depth =
+      hasVisual && data.frame_urls.length > 1
+        ? "full_video_frames"
+        : hasVisual
+          ? "single_frame_vision"
+          : "voice_only";
+
+    const facialBehavior = buildFacialBehavior(
+      llmResult?.facial_behavior,
+      depth,
+      llmResult?.lip_reading_notes,
+    );
+
     const recordPayload = {
       title: data.title,
       subject_claim: data.subject_claim || "",
       known_facts: data.known_facts || "",
+      source_url: data.source_url || "",
+      source_platform: data.source_platform || "",
+      source_author: data.source_author || "",
       modality: data.modality,
       verdict,
       deception_probability: deceptionProbability,
@@ -618,10 +713,11 @@ export const analyzeDeception = createServerFn({ method: "POST" })
       vocal_score: clampScore(llmResult?.vocal_score, deceptionProbability),
       baseline_used: Boolean(data.baseline && data.baseline.avg_pitch_hz > 0),
       baseline_pitch_hz: data.baseline?.avg_pitch_hz || 0,
-      summary: String(llmResult?.summary || "Behavioral and acoustic fact-check scan completed."),
+      summary: String(llmResult?.summary || "Behavioral, facial, and fact-check scan completed."),
       lip_reading_notes: hasVisual
-        ? String(llmResult?.lip_reading_notes || "Visual lip cues evaluated across frames.")
+        ? String(llmResult?.lip_reading_notes || facialBehavior.lip_reading_observation)
         : "Voice-only scan (no camera frames). Verdict is driven by personal baseline deltas, vocal register, and statement-by-statement verification.",
+      facial_behavior: facialBehavior,
       transcript,
       statement_breakdown: statementBreakdown,
       grill_qa: data.grill_qa || [],

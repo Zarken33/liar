@@ -55,10 +55,12 @@ export default function VerdictGauge({ scan }) {
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference - (deception / 100) * circumference;
 
-  const isVoiceOnly = scan.modality === "voice" && !(scan.frame_count > 0);
-  const isUrlScan = scan.modality === "url";
+  const hasVisualScores =
+    (scan.lip_reading_score || 0) > 0 || (scan.micro_expression_score || 0) > 0 || (scan.gaze_score || 0) > 0;
+  const isVoiceOnly = scan.modality === "voice" && !hasVisualScores;
+  const isUrlNoVision = scan.modality === "url" && !hasVisualScores;
 
-  const metrics = isUrlScan
+  const metrics = isUrlNoVision
     ? [
         { label: "Rhetorical & Hype Manipulation Risk", value: scan.vocal_score },
         { label: "Statement Falsehood Ratio", value: deception },
@@ -72,7 +74,7 @@ export default function VerdictGauge({ scan }) {
           { label: "Lip-Reading & Oral Cues", value: scan.lip_reading_score },
           { label: "Micro-Expression Stress", value: scan.micro_expression_score },
           { label: "Ocular & Gaze Tension", value: scan.gaze_score },
-          { label: "Vocal & Linguistic Cues", value: scan.vocal_score },
+          { label: "Vocal & Delivery Behavior", value: scan.vocal_score },
         ];
 
   return (

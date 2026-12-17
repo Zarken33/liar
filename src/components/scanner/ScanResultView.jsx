@@ -4,6 +4,7 @@ import { Copy, ExternalLink, Globe, RotateCcw, ShieldAlert } from "lucide-react"
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import VerdictGauge from "@/components/scanner/VerdictGauge";
+import FacialBehaviorPanel from "@/components/scanner/FacialBehaviorPanel";
 import StatementBreakdownPanel from "@/components/scanner/StatementBreakdownPanel";
 import FrameTimelinePanel from "@/components/scanner/FrameTimelinePanel";
 import IndicatorsList from "@/components/scanner/IndicatorsList";
@@ -33,8 +34,11 @@ export default function ScanResultView({ scan: initialScan, onReset, showDossier
       `Deception Probability: ${scan.deception_probability}%`,
       `Analysis Certainty: ${scan.certainty_score}%`,
       `Summary: ${scan.summary}`,
+      scan.facial_behavior?.overall_behavioral_verdict
+        ? `Facial & Behavioral Verdict: ${scan.facial_behavior.overall_behavioral_verdict}`
+        : "",
       statementsText ? `Statement Breakdown:\n${statementsText}` : "",
-      `Notes: ${scan.lip_reading_notes}`,
+      `Lip-Reading Notes: ${scan.lip_reading_notes}`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -92,6 +96,7 @@ export default function ScanResultView({ scan: initialScan, onReset, showDossier
       </div>
 
       <VerdictGauge scan={scan} />
+      <FacialBehaviorPanel scan={scan} />
       <StatementBreakdownPanel
         scanId={scan.id}
         statements={scan.statement_breakdown || []}

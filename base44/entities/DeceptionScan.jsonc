@@ -92,6 +92,29 @@
     "transcript": {
       "type": "string"
     },
+    "facial_behavior": {
+      "type": "object",
+      "properties": {
+        "analysis_depth": {
+          "type": "string"
+        },
+        "overall_behavioral_verdict": {
+          "type": "string"
+        },
+        "lip_reading_observation": {
+          "type": "string"
+        },
+        "micro_expression_observation": {
+          "type": "string"
+        },
+        "gaze_observation": {
+          "type": "string"
+        },
+        "body_and_voice_observation": {
+          "type": "string"
+        }
+      }
+    },
     "statement_breakdown": {
       "type": "array",
       "items": {
