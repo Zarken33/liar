@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { AlertTriangle, CheckCircle2, HelpCircle, History, ImageIcon, Mic, Trash2, Video } from "lucide-react";
+import { AlertTriangle, CheckCircle2, HelpCircle, History, ImageIcon, Mic, Target, Trash2, Video } from "lucide-react";
 import { toast } from "sonner";
 import { deleteScan, listScans } from "@/lib/server-fns";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,7 @@ export const Route = createFileRoute("/history")({
 
 const VERDICT_STYLE = {
   deceptive: { label: "Deceptive", cls: "border-deception/40 bg-deception/15 text-deception", icon: AlertTriangle },
-  inconclusive: { label: "Inconclusive", cls: "border-caution/40 bg-caution/15 text-caution", icon: HelpCircle },
+  inconclusive: { label: "Mixed", cls: "border-caution/40 bg-caution/15 text-caution", icon: HelpCircle },
   truthful: { label: "Truthful", cls: "border-truth/40 bg-truth/15 text-truth", icon: CheckCircle2 },
 };
 
@@ -40,6 +40,10 @@ function HistoryPage() {
     ? Math.round(scans.reduce((acc, s) => acc + (Number(s.certainty_score) || 0), 0) / scans.length)
     : 0;
   const deceptiveCount = scans.filter((s) => s.verdict === "deceptive").length;
+  const gradedScans = scans.filter((s) => typeof s.empirical_accuracy === "number" && s.empirical_accuracy > 0);
+  const avgEmpirical = gradedScans.length
+    ? Math.round(gradedScans.reduce((acc, s) => acc + s.empirical_accuracy, 0) / gradedScans.length)
+    : null;
 
   const handleDelete = async (id) => {
     await removeScan({ data: { id } });
@@ -53,10 +57,10 @@ function HistoryPage() {
         <div>
           <h1 className="font-heading text-2xl font-bold tracking-tight flex items-center gap-2">
             <History className="h-6 w-6 text-primary" />
-            Case History
+            Case History &amp; Accuracy Lab
           </h1>
           <p className="text-xs sm:text-sm text-muted-foreground">
-            Saved multi-modal deception dossiers and frame-by-frame analyses.
+            Saved multi-modal deception dossiers and verified empirical accuracy over time.
           </p>
         </div>
         <Button asChild size="sm">
@@ -64,7 +68,7 @@ function HistoryPage() {
         </Button>
       </div>
 
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="font-mono text-[10px] uppercase text-muted-foreground">Total Scans</div>
           <div className="mt-1 font-mono text-2xl font-bold">{scans.length}</div>
@@ -76,6 +80,15 @@ function HistoryPage() {
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="font-mono text-[10px] uppercase text-muted-foreground">Avg Certainty</div>
           <div className="mt-1 font-mono text-2xl font-bold text-primary">{avgCertainty}%</div>
+        </div>
+        <div className="rounded-xl border border-truth/35 bg-truth/5 p-4">
+          <div className="font-mono text-[10px] uppercase text-truth flex items-center gap-1">
+            <Target className="h-3 w-3" />
+            Verified Accuracy
+          </div>
+          <div className="mt-1 font-mono text-2xl font-bold text-truth">
+            {avgEmpirical !== null ? `${avgEmpirical}%` : "—"}
+          </div>
         </div>
       </div>
 
@@ -136,9 +149,19 @@ function HistoryPage() {
                       <MIcon className="h-3 w-3" />
                       {scan.modality}
                     </span>
+                    {scan.baseline_used && (
+                      <span className="rounded-full border border-truth/35 bg-truth/10 px-2 py-0.5 font-mono text-[10px] text-truth">
+                        BASELINE
+                      </span>
+                    )}
                     <span className="font-mono text-[11px] text-primary">
                       Certainty {Math.round(scan.certainty_score || 0)}%
                     </span>
+                    {typeof scan.empirical_accuracy === "number" && scan.empirical_accuracy > 0 && (
+                      <span className="font-mono text-[11px] text-truth font-semibold">
+                        Verified {Math.round(scan.empirical_accuracy)}%
+                      </span>
+                    )}
                   </div>
                   <Link
                     to="/scans/$scanId"
@@ -153,7 +176,7 @@ function HistoryPage() {
                 <div className="flex items-center gap-3 shrink-0">
                   <div className="text-right">
                     <div className="font-mono text-xl font-bold">{Math.round(scan.deception_probability || 0)}%</div>
-                    <div className="font-mono text-[10px] uppercase text-muted-foreground">Deception</div>
+                    <div className="font-mono text-[10px] uppercase text-muted-foreground">Lie Risk</div>
                   </div>
                   <Button variant="secondary" size="sm" asChild>
                     <Link to="/scans/$scanId" params={{ scanId: scan.id }}>

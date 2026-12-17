@@ -12,14 +12,20 @@ export const Route = createRootRoute({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
+      { name: "theme-color", content: "#080c14" },
+      { name: "apple-mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-status-bar-style", content: "black-translucent" },
       { title: "Are You A Liar? — Multi-Modal Lie Detector" },
       {
         name: "description",
         content:
-          "Analyze video frame-by-frame, lip reading, facial micro-expressions, images, and voice with calibrated certainty percentages.",
+          "Real-time 68-point motion-capture lip reading, personal truth baseline calibration, acoustic voice profiling, and decisive statement-by-statement lie detection.",
       },
     ],
-    links: [{ rel: "stylesheet", href: appCss }],
+    links: [
+      { rel: "stylesheet", href: appCss },
+      { rel: "manifest", href: "/manifest.json" },
+    ],
   }),
   errorComponent: DefaultCatchBoundary,
   notFoundComponent: () => <NotFound />,

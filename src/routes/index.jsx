@@ -1,13 +1,28 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { Activity, ImageIcon, ListChecks, Loader2, Mic, Radio, ScanFace, Sparkles, Video } from "lucide-react";
+import {
+  Activity,
+  ChevronDown,
+  ChevronUp,
+  ImageIcon,
+  ListChecks,
+  Loader2,
+  Mic,
+  Radio,
+  ScanFace,
+  SlidersHorizontal,
+  Sparkles,
+  Video,
+} from "lucide-react";
 import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
 import { analyzeDeception } from "@/lib/server-fns";
 import { analyzeAudioAcoustics } from "@/lib/audio-profiler";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import BaselineCalibrationCard from "@/components/scanner/BaselineCalibrationCard";
+import GrillModePanel from "@/components/scanner/GrillModePanel";
 import LiveWebcamScanner from "@/components/scanner/LiveWebcamScanner";
 import VideoScannerPanel from "@/components/scanner/VideoScannerPanel";
 import ImageScannerPanel from "@/components/scanner/ImageScannerPanel";
@@ -31,9 +46,13 @@ const MODES = [
 
 function ScannerHomePage() {
   const [modality, setModality] = useState("live");
+  const [baseline, setBaseline] = useState(null);
+  const [showContextFields, setShowContextFields] = useState(false);
   const [title, setTitle] = useState("");
   const [subjectClaim, setSubjectClaim] = useState("");
   const [knownFacts, setKnownFacts] = useState("");
+  const [grillQa, setGrillQa] = useState([]);
+
   const [videoFrames, setVideoFrames] = useState([]);
   const [videoAudioFile, setVideoAudioFile] = useState(null);
   const [imageFrame, setImageFrame] = useState(null);
@@ -53,10 +72,11 @@ function ScannerHomePage() {
 
   const handleLoadFactDemo = () => {
     setModality("voice");
+    setShowContextFields(true);
     setTitle("Mickael 4-Claim Fact Check Demo");
     setManualTranscript("I am a woman, my name is Mickael, I play the piano, and I love playing GTA 6.");
     setKnownFacts("Subject is a man named Mickael, plays the piano, and does not own a PlayStation.");
-    toast.success("Loaded 4-claim demo — click Run Statement Fact-Check & Deception Scan!");
+    toast.success("Loaded 4-claim demo — try Grill Mode or run the scan!");
   };
 
   const handleReset = () => {
@@ -66,6 +86,7 @@ function ScannerHomePage() {
     setImageFrame(null);
     setVoiceAudioFile(null);
     setManualTranscript("");
+    setGrillQa([]);
     setTitle("");
     setSubjectClaim("");
     setKnownFacts("");
@@ -81,6 +102,7 @@ function ScannerHomePage() {
       const frameTimestamps = [];
       let audioUrl;
       let audioMetrics = null;
+      const baseHz = baseline?.avg_pitch_hz || 0;
 
       if (modality === "video") {
         setStageText(`Uploading ${videoFrames.length} chronological video frames...`);
@@ -92,8 +114,8 @@ function ScannerHomePage() {
           }
         }
         if (videoAudioFile && videoAudioFile.size <= 24 * 1024 * 1024) {
-          setStageText("Profiling voice pitch (Hz) & uploading audio track...");
-          audioMetrics = await analyzeAudioAcoustics(videoAudioFile);
+          setStageText("Slicing voice windows against Personal Truth Baseline...");
+          audioMetrics = await analyzeAudioAcoustics(videoAudioFile, baseHz);
           try {
             const uploadedAudio = await base44.integrations.Core.UploadPublicFile({ file: videoAudioFile });
             if (uploadedAudio?.file_url) audioUrl = uploadedAudio.file_url;
@@ -109,8 +131,8 @@ function ScannerHomePage() {
           frameTimestamps.push(0);
         }
       } else if (modality === "voice" && voiceAudioFile) {
-        setStageText("Measuring vocal pitch (Hz), register & uploading raw audio for multimodal listening...");
-        audioMetrics = await analyzeAudioAcoustics(voiceAudioFile);
+        setStageText("Measuring vocal pitch (Hz), per-window deltas & uploading raw audio...");
+        audioMetrics = await analyzeAudioAcoustics(voiceAudioFile, baseHz);
         const uploadedAudio = await base44.integrations.Core.UploadPublicFile({ file: voiceAudioFile });
         if (uploadedAudio?.file_url) audioUrl = uploadedAudio.file_url;
       }
@@ -135,6 +157,8 @@ function ScannerHomePage() {
           frame_timestamps: frameTimestamps,
           audio_url: audioUrl,
           audio_metrics: audioMetrics,
+          baseline: baseline || null,
+          grill_qa: grillQa,
           manual_transcript: manualTranscript.trim(),
         },
       });
@@ -150,28 +174,27 @@ function ScannerHomePage() {
   };
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8 space-y-6">
-      <section className="rounded-2xl border border-border/80 bg-card/85 p-5 sm:p-6 relative overflow-hidden">
+    <div className="mx-auto max-w-6xl px-3 py-4 sm:px-6 sm:py-8 space-y-5">
+      <section className="rounded-2xl border border-border/80 bg-card/85 p-4 sm:p-6 relative overflow-hidden">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             <div className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-primary">
               <Sparkles className="h-3 w-3" />
-              Real-Time 68-Point Mocap · Acoustic Pitch Profiling · Decisive TRUE/FALSE Calls
+              Baseline Calibration · 68-Pt Mocap · Grill Mode · TRUE/FALSE Breakdown
             </div>
             <h1 className="font-heading text-2xl sm:text-3xl font-bold tracking-tight">
               Are You A Liar?
             </h1>
             <p className="max-w-2xl text-xs sm:text-sm text-muted-foreground">
-              Track facial &amp; lip motion capture live on webcam or video, measure vocal pitch &amp; tone directly
-              from audio, and grade every spoken statement as{" "}
-              <span className="text-truth font-semibold">TRUE</span> or{" "}
+              Calibrate your resting truth pitch, run live motion-capture or cognitive-load grilling, and grade every
+              statement <span className="text-truth font-semibold">TRUE</span> or{" "}
               <span className="text-deception font-semibold">FALSE</span>.
             </p>
           </div>
           {!result && (
-            <Button type="button" variant="secondary" size="sm" onClick={handleLoadFactDemo} className="shrink-0">
+            <Button type="button" variant="secondary" size="sm" onClick={handleLoadFactDemo} className="shrink-0 self-start sm:self-center">
               <ListChecks className="mr-1.5 h-4 w-4 text-primary" />
-              Try 4-Claim Fact Demo
+              Try 4-Claim Demo
             </Button>
           )}
         </div>
@@ -180,8 +203,10 @@ function ScannerHomePage() {
       {result ? (
         <ScanResultView scan={result} onReset={handleReset} showDossierLink />
       ) : (
-        <div className="space-y-5">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="space-y-4">
+          <BaselineCalibrationCard baseline={baseline} onBaselineChange={setBaseline} />
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {MODES.map(({ id, label, sub, icon: Icon }) => {
               const active = modality === id;
               return (
@@ -191,64 +216,76 @@ function ScannerHomePage() {
                   disabled={isAnalyzing}
                   onClick={() => setModality(id)}
                   className={cn(
-                    "flex flex-col items-start gap-1 rounded-xl border p-3 sm:p-4 text-left transition-all",
+                    "flex flex-col items-start gap-0.5 rounded-xl border p-3 sm:p-3.5 text-left transition-all",
                     active
                       ? "border-primary bg-primary/10 shadow-sm ring-1 ring-primary/40"
                       : "border-border bg-card hover:border-primary/40 hover:bg-secondary/40",
                   )}
                 >
                   <Icon className={cn("h-5 w-5", active ? "text-primary" : "text-muted-foreground")} />
-                  <span className="font-heading text-xs sm:text-sm font-semibold leading-tight">{label}</span>
-                  <span className="text-[11px] text-muted-foreground">{sub}</span>
+                  <span className="font-heading text-xs sm:text-sm font-semibold leading-tight mt-0.5">{label}</span>
+                  <span className="text-[10px] sm:text-[11px] text-muted-foreground">{sub}</span>
                 </button>
               );
             })}
           </div>
 
-          <div className="rounded-2xl border border-border bg-card p-4 sm:p-6 space-y-5">
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">
-                  Question Being Asked (Optional)
-                </label>
-                <Input
-                  value={subjectClaim}
-                  onChange={(e) => setSubjectClaim(e.target.value)}
-                  placeholder='e.g. "Tell me 4 facts about yourself"'
-                  disabled={isAnalyzing}
-                  className="bg-background/70"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">
-                  Known Ground-Truth Facts (Optional)
-                </label>
-                <Input
-                  value={knownFacts}
-                  onChange={(e) => setKnownFacts(e.target.value)}
-                  placeholder='e.g. "Man named Mickael, plays piano, no PlayStation"'
-                  disabled={isAnalyzing}
-                  className="bg-background/70"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">
-                  Case Label (Optional)
-                </label>
-                <Input
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Live Interrogation #1"
-                  disabled={isAnalyzing}
-                  className="bg-background/70"
-                />
-              </div>
+          <div className="rounded-2xl border border-border bg-card p-3.5 sm:p-6 space-y-4">
+            {/* Mobile-clean collapsible context & known facts */}
+            <div className="rounded-xl border border-border/70 bg-background/50">
+              <button
+                type="button"
+                onClick={() => setShowContextFields((v) => !v)}
+                className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-primary" />
+                  Optional: Question, Known Ground-Truth Facts &amp; Case Label
+                </span>
+                {showContextFields ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+              </button>
+
+              {showContextFields && (
+                <div className="grid gap-3 sm:grid-cols-3 border-t border-border/60 p-3.5">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">Question Asked</label>
+                    <Input
+                      value={subjectClaim}
+                      onChange={(e) => setSubjectClaim(e.target.value)}
+                      placeholder='e.g. "Tell me 4 facts about yourself"'
+                      disabled={isAnalyzing}
+                      className="bg-card"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">Known Ground-Truth Facts</label>
+                    <Input
+                      value={knownFacts}
+                      onChange={(e) => setKnownFacts(e.target.value)}
+                      placeholder='e.g. "Man named Mickael, plays piano, no PS5"'
+                      disabled={isAnalyzing}
+                      className="bg-card"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">Case Label</label>
+                    <Input
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="e.g. Live Interrogation #1"
+                      disabled={isAnalyzing}
+                      className="bg-card"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {modality === "live" && (
               <LiveWebcamScanner
                 subjectClaim={subjectClaim}
                 knownFacts={knownFacts}
+                baseline={baseline}
                 title={title}
                 onSavedDossier={(scan) => setResult(scan)}
               />
@@ -278,6 +315,16 @@ function ScannerHomePage() {
                 onAudioFileChange={setVoiceAudioFile}
                 manualTranscript={manualTranscript}
                 onManualTranscriptChange={setManualTranscript}
+                disabled={isAnalyzing}
+              />
+            )}
+
+            {(modality === "voice" || modality === "video") && (
+              <GrillModePanel
+                statement={manualTranscript || subjectClaim}
+                knownFacts={knownFacts}
+                grillQa={grillQa}
+                onGrillQaChange={setGrillQa}
                 disabled={isAnalyzing}
               />
             )}
@@ -319,9 +366,9 @@ function ScannerHomePage() {
 
           <div className="grid gap-3 sm:grid-cols-3 text-xs">
             {[
-              ["Acoustic Pitch + Raw Audio AI", "Measures vocal pitch (Hz), register, and hesitation while sending raw audio directly to the AI."],
-              ["Decisive TRUE / FALSE Calls", "No more 'unverified' cop-outs — every single statement gets a bold TRUE or FALSE call with certainty %."],
-              ["Real-Time 68-Pt Mocap Mesh", "Draws a live motion-capture wireframe tracking jawline, eyes, brows, and outer/inner lips in real time."],
+              ["10s Personal Truth Baseline", "Locks your resting vocal pitch (Hz) & cadence so subtle lies produce measurable deltas."],
+              ["Cognitive-Load Grill Mode", "Fires 3 surprise follow-up traps and logs millisecond response latency to break rehearsed lies."],
+              ["Ground-Truth Feedback Loop", "Grade every claim True/Lie after scanning to track real empirical accuracy over time."],
             ].map(([heading, desc]) => (
               <div key={heading} className="rounded-xl border border-border/70 bg-card/60 p-4 space-y-1">
                 <div className="flex items-center gap-1.5 font-heading font-semibold text-foreground">

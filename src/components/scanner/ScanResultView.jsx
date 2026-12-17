@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Copy, ExternalLink, RotateCcw, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
@@ -6,8 +7,11 @@ import VerdictGauge from "@/components/scanner/VerdictGauge";
 import StatementBreakdownPanel from "@/components/scanner/StatementBreakdownPanel";
 import FrameTimelinePanel from "@/components/scanner/FrameTimelinePanel";
 import IndicatorsList from "@/components/scanner/IndicatorsList";
+import ShareVerdictCard from "@/components/scanner/ShareVerdictCard";
 
-export default function ScanResultView({ scan, onReset, showDossierLink = false }) {
+export default function ScanResultView({ scan: initialScan, onReset, showDossierLink = false }) {
+  const [scan, setScan] = useState(initialScan);
+
   if (!scan) return null;
 
   const handleCopy = async () => {
@@ -46,19 +50,21 @@ export default function ScanResultView({ scan, onReset, showDossierLink = false 
           </h2>
           <p className="font-mono text-xs uppercase text-muted-foreground">
             MODALITY: {scan.modality} · REPORT ID: {String(scan.id || "").slice(0, 10)}
+            {scan.baseline_used ? ` · BASELINE ${scan.baseline_pitch_hz}Hz` : ""}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <ShareVerdictCard scan={scan} />
           <Button variant="secondary" size="sm" onClick={handleCopy}>
             <Copy className="mr-1.5 h-3.5 w-3.5" />
-            Copy Report
+            Copy
           </Button>
           {showDossierLink && scan.id && (
             <Button variant="outline" size="sm" asChild>
               <Link to="/scans/$scanId" params={{ scanId: scan.id }}>
                 <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
-                Full Dossier
+                Dossier
               </Link>
             </Button>
           )}
@@ -73,8 +79,11 @@ export default function ScanResultView({ scan, onReset, showDossierLink = false 
 
       <VerdictGauge scan={scan} />
       <StatementBreakdownPanel
+        scanId={scan.id}
         statements={scan.statement_breakdown || []}
         globalTruthScore={scan.global_truth_score}
+        empiricalAccuracy={scan.empirical_accuracy}
+        onScanUpdated={(updated) => setScan(updated)}
       />
       <FrameTimelinePanel frames={scan.frame_timeline || []} />
       <IndicatorsList scan={scan} />

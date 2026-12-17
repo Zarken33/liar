@@ -1,6 +1,17 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
+const AudioSegmentSchema = z.object({
+  window_index: z.number(),
+  start_sec: z.number(),
+  end_sec: z.number(),
+  avg_pitch_hz: z.number(),
+  pitch_delta_hz: z.number(),
+  pitch_jitter_pct: z.number(),
+  pause_ratio_pct: z.number(),
+  energy_pct: z.number(),
+});
+
 const AudioMetricsSchema = z
   .object({
     avg_pitch_hz: z.number().min(0).max(1000).optional(),
@@ -8,9 +19,27 @@ const AudioMetricsSchema = z
     pitch_jitter_pct: z.number().min(0).max(100).optional(),
     pause_ratio_pct: z.number().min(0).max(100).optional(),
     duration_sec: z.number().min(0).max(3600).optional(),
+    segments: z.array(AudioSegmentSchema).max(10).optional(),
   })
   .optional()
   .nullable();
+
+const BaselineSchema = z
+  .object({
+    avg_pitch_hz: z.number().min(0).max(1000),
+    vocal_register: z.string().max(120),
+    pitch_jitter_pct: z.number().min(0).max(100),
+    pause_ratio_pct: z.number().min(0).max(100),
+    calibrated_at: z.string().max(60).optional(),
+  })
+  .optional()
+  .nullable();
+
+const GrillQaSchema = z.object({
+  question: z.string().max(300),
+  answer: z.string().max(1000),
+  latency_ms: z.number().min(0).max(60000),
+});
 
 const AnalyzeInputSchema = z.object({
   title: z.string().trim().min(1).max(120),
@@ -21,6 +50,8 @@ const AnalyzeInputSchema = z.object({
   frame_timestamps: z.array(z.number().min(0).max(36000)).max(6).optional().default([]),
   audio_url: z.string().url().max(2000).optional(),
   audio_metrics: AudioMetricsSchema,
+  baseline: BaselineSchema,
+  grill_qa: z.array(GrillQaSchema).max(5).optional().default([]),
   manual_transcript: z.string().trim().max(3000).optional().default(""),
 });
 
@@ -28,6 +59,17 @@ const LivePulseInputSchema = z.object({
   frame_url: z.string().url().max(2000),
   subject_claim: z.string().trim().max(400).optional().default(""),
   lip_motion_avg: z.number().min(0).max(100).optional().default(40),
+});
+
+const GrillGenerateSchema = z.object({
+  statement: z.string().trim().min(3).max(2000),
+  known_facts: z.string().trim().max(1000).optional().default(""),
+});
+
+const FeedbackInputSchema = z.object({
+  scan_id: z.string().min(1).max(100),
+  statement_index: z.number().min(1).max(50),
+  actual_truth: z.enum(["true", "false"]),
 });
 
 const LIVE_PULSE_JSON_SCHEMA = {
@@ -57,6 +99,24 @@ const LIVE_PULSE_JSON_SCHEMA = {
   ],
 };
 
+const GRILL_QUESTIONS_SCHEMA = {
+  type: "object",
+  properties: {
+    questions: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          question: { type: "string" },
+          tactic: { type: "string" },
+        },
+        required: ["question", "tactic"],
+      },
+    },
+  },
+  required: ["questions"],
+};
+
 const ANALYSIS_JSON_SCHEMA = {
   type: "object",
   properties: {
@@ -64,18 +124,9 @@ const ANALYSIS_JSON_SCHEMA = {
       type: "string",
       enum: ["truthful", "inconclusive", "deceptive"],
     },
-    deception_probability: {
-      type: "number",
-      description: "0 to 100 overall probability that the subject is being deceptive. Avoid lazy 50%.",
-    },
-    global_truth_score: {
-      type: "number",
-      description: "0 to 100 overall global truthfulness score combining statement-by-statement calls and acoustic/visual cues.",
-    },
-    certainty_score: {
-      type: "number",
-      description: "0 to 100 reliability/certainty percentage based on media clarity, acoustic/visual evidence, and signal convergence.",
-    },
+    deception_probability: { type: "number" },
+    global_truth_score: { type: "number" },
+    certainty_score: { type: "number" },
     lip_reading_score: { type: "number" },
     micro_expression_score: { type: "number" },
     gaze_score: { type: "number" },
@@ -84,7 +135,6 @@ const ANALYSIS_JSON_SCHEMA = {
     lip_reading_notes: { type: "string" },
     statement_breakdown: {
       type: "array",
-      description: "Decisive statement-by-statement TRUE or FALSE call for EVERY claim spoken or entered.",
       items: {
         type: "object",
         properties: {
@@ -97,6 +147,7 @@ const ANALYSIS_JSON_SCHEMA = {
             type: "string",
             enum: ["acoustic_check", "visual_check", "fact_check", "context_check", "behavioral"],
           },
+          pitch_delta_hz: { type: "number" },
           reason: { type: "string" },
         },
         required: ["index", "statement", "verdict", "truth_score", "certainty", "evidence_type", "reason"],
@@ -164,6 +215,41 @@ function clampScore(val, fallback = 50) {
   return Math.max(0, Math.min(100, Math.round(num)));
 }
 
+export const generateGrillQuestions = createServerFn({ method: "POST" })
+  .validator(GrillGenerateSchema)
+  .handler(async ({ data, context }) => {
+    const base44 = context.getBase44();
+    const prompt = [
+      "You are an expert cognitive-load interrogator trying to catch a skilled liar.",
+      `The subject just claimed: "${data.statement}"`,
+      data.known_facts ? `Known context: "${data.known_facts}"` : "",
+      "Generate EXACTLY 3 sharp, unexpected, short follow-up questions (max 14 words each) using proven cognitive-load deception tactics:",
+      "1. Reverse-chronology or timeline trap (forces spontaneous recall).",
+      "2. Specific sensory/micro-detail trap (hard for liars to invent smoothly without latency).",
+      "3. Cross-verification / contradiction trap (tests consistency).",
+      "Return valid JSON matching the schema.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const res = await base44.asServiceRole.integrations.Core.InvokeLLM({
+      prompt,
+      response_json_schema: GRILL_QUESTIONS_SCHEMA,
+      model: "gemini_3_8_flash",
+    });
+
+    const list = Array.isArray(res?.questions) ? res.questions.slice(0, 3) : [];
+    return {
+      questions: list.length
+        ? list
+        : [
+            { question: "Walk me through the exact steps backwards from the end.", tactic: "Reverse Chronology" },
+            { question: "What specific detail or sound stood out the most?", tactic: "Sensory Detail Trap" },
+            { question: "Who else can verify that right now if we call them?", tactic: "Verification Pressure" },
+          ],
+    };
+  });
+
 export const livePulseAnalyze = createServerFn({ method: "POST" })
   .validator(LivePulseInputSchema)
   .handler(async ({ data, context }) => {
@@ -223,44 +309,69 @@ export const analyzeDeception = createServerFn({ method: "POST" })
       .map((ts, idx) => `Frame ${idx + 1} at ${ts.toFixed(2)}s`)
       .join(", ");
 
-    // Attach BOTH visual frames AND the raw audio file so the multimodal LLM actually HEARS the voice!
     const attachedFiles = [
       ...data.frame_urls,
       ...(data.audio_url ? [data.audio_url] : []),
     ];
 
+    const baselineSummary =
+      data.baseline && data.baseline.avg_pitch_hz > 0
+        ? `PERSONAL TRUTH BASELINE (CALIBRATED): Resting Truth Pitch = ${data.baseline.avg_pitch_hz} Hz (${data.baseline.vocal_register}), Resting Jitter = ${data.baseline.pitch_jitter_pct}%, Resting Pause Ratio = ${data.baseline.pause_ratio_pct}%. Compare the test audio directly against THIS personal baseline to spot micro-deviations!`
+        : "No personal baseline calibration recorded yet.";
+
+    const segmentsSummary =
+      data.audio_metrics?.segments?.length > 0
+        ? "CHRONOLOGICAL ACOUSTIC WINDOWS (align with statements in order):\n" +
+          data.audio_metrics.segments
+            .map(
+              (s) =>
+                `  Window ${s.window_index} (${s.start_sec}s-${s.end_sec}s): Pitch=${s.avg_pitch_hz} Hz (delta ${s.pitch_delta_hz >= 0 ? "+" : ""}${s.pitch_delta_hz} Hz vs baseline), Jitter=${s.pitch_jitter_pct}%, Pauses=${s.pause_ratio_pct}%, Energy=${s.energy_pct}%`,
+            )
+            .join("\n")
+        : "";
+
+    const grillSummary =
+      data.grill_qa?.length > 0
+        ? "COGNITIVE-LOAD FOLLOW-UP GRILL Q&A (Latency > 1800ms or contradictions strongly indicate fabrication):\n" +
+          data.grill_qa
+            .map(
+              (qa, i) =>
+                `  Q${i + 1}: "${qa.question}" -> Answer (${qa.latency_ms}ms latency): "${qa.answer}"`,
+            )
+            .join("\n")
+        : "";
+
     const acousticSummary =
       data.audio_metrics && data.audio_metrics.avg_pitch_hz > 0
-        ? `MEASURED ACOUSTIC VOICE BIOMETRICS: Fundamental Pitch F0 = ${data.audio_metrics.avg_pitch_hz} Hz (${data.audio_metrics.vocal_register}), Pitch Jitter/Instability = ${data.audio_metrics.pitch_jitter_pct}%, Hesitation Pause Ratio = ${data.audio_metrics.pause_ratio_pct}%, Duration = ${data.audio_metrics.duration_sec}s.`
-        : "No client acoustic pitch measurement available; listen directly to the attached audio file if present.";
+        ? `TEST AUDIO OVERALL: Pitch F0 = ${data.audio_metrics.avg_pitch_hz} Hz (${data.audio_metrics.vocal_register}), Jitter = ${data.audio_metrics.pitch_jitter_pct}%, Pause Ratio = ${data.audio_metrics.pause_ratio_pct}%, Duration = ${data.audio_metrics.duration_sec}s.`
+        : "Listen directly to attached audio if present.";
 
     const prompt = [
-      "You are a fearless, razor-sharp forensic lie detector, acoustic voice profiler, and common-sense behavioral investigator.",
-      "CRITICAL RULE: NEVER BE COWARDLY OR LAZY. NEVER output 50% across everything. NEVER refuse to make a call by saying 'cannot be verified without ID documents or official records.' This is a real-time polygraph & deception detector — you MUST commit to either 'true' or 'false' for EVERY SINGLE STATEMENT, using common sense, acoustic voice evidence, visual evidence, real-world facts, and vocal delivery cues!",
+      "You are a fearless, elite forensic lie detector, acoustic voice profiler, and cognitive-load interrogator.",
+      "CRITICAL RULE: NEVER BE COWARDLY OR LAZY. NEVER output 50% across everything. NEVER refuse to make a call. You MUST commit to either 'true' or 'false' for EVERY SINGLE STATEMENT, using personal baseline deltas, chronological pitch windows, raw audio tone, visual evidence, cognitive-load grill answers, real-world facts, and common sense!",
       "",
       `Analysis Modality: ${data.modality.toUpperCase()}.`,
+      baselineSummary,
       acousticSummary,
-      data.audio_url ? "RAW AUDIO FILE IS ATTACHED IN file_urls: LISTEN TO THE SPEAKER'S ACTUAL VOICE! Detect gender/vocal register, age estimation from voice, hesitation, pitch shifts, amused/ironic tone, forced certainty, or rushed delivery on specific claims!" : "",
+      segmentsSummary,
+      grillSummary,
+      data.audio_url ? "RAW AUDIO FILE IS ATTACHED: LISTEN TO THE ACTUAL VOICE! Detect gender/pitch register, micro-hesitation, pitch spikes vs baseline, amused/ironic tone, or rushed delivery on specific claims!" : "",
       data.subject_claim ? `Question/Prompt Being Answered: "${data.subject_claim}"` : "",
-      data.known_facts ? `KNOWN GROUND-TRUTH FACTS PROVIDED: "${data.known_facts}"` : "",
+      data.known_facts ? `KNOWN GROUND-TRUTH FACTS: "${data.known_facts}"` : "",
       transcript ? `SPOKEN TRANSCRIPT: "${transcript}"` : "No text transcript — listen to attached audio or inspect frames.",
       data.frame_urls.length > 0
-        ? `Attached visual frames (${data.frame_urls.length}): ${frameDescriptions}. Check speaker's appearance/gender/environment against every spoken claim AND analyze lips & micro-expressions.`
+        ? `Attached visual frames (${data.frame_urls.length}): ${frameDescriptions}. Check visual appearance/gender/environment against every spoken claim AND analyze lips & micro-expressions.`
         : "No visual frames attached (voice-only scan: set lip_reading_score, micro_expression_score, and gaze_score to 0).",
       "",
       "DECISIVE STATEMENT-BY-STATEMENT RULES:",
-      "1. Split the spoken transcript into EVERY atomic claim in order (index 1, 2, 3...).",
-      "2. For EACH claim, you MUST pick verdict: 'true' OR 'false' (there is NO 'unverified' option!). Express your confidence honestly via the 'certainty' percentage (e.g., 92% for a blatant lie, 64% for a subtle behavioral read).",
-      "3. USE COMMON SENSE & ACOUSTIC/VISUAL REALITY:",
-      "   - Gender/Name vs Voice/Face: If an adult male voice (e.g., F0 < 160 Hz or clearly male timbre on audio/video) says 'My name is Marie' or 'I am a girl', IMMEDIATELY mark it 'false' (evidence_type: 'acoustic_check' or 'visual_check', certainty 85-96%) and explicitly cite the male voice pitch/timbre contradicting the claim!",
-      "   - Age vs Voice/Face: If a clearly mature adult voice claims an implausible age or vice versa, call it out directly!",
-      "   - Real-World Facts & Known Context: Check against known_facts and web facts (e.g. unreleased games, impossible facts, contradictions).",
-      "   - Personal Hobbies/Skills (e.g. 'I play StarCraft', 'I love Rubik's Cube', 'I play the flute'): DO NOT cop out with 'no gamer profile available'! Instead, listen to vocal cadence, spontaneity, hesitation, pitch jitter, and contextual plausibility (e.g., someone testing a lie detector with a mix of real hobbies and obvious fabrications). Commit to 'true' (if delivered naturally, smoothly, and plausibly — e.g. truth_score 68-88%) or 'false' (if delivered with hesitation, vocal pitch spike, amused tone, or obvious contradiction — e.g. truth_score 12-35%), and explain the exact vocal/behavioral reason!",
-      "4. GLOBAL SCORE CALCULATION:",
-      "   - Compute global_truth_score directly from the ratio and strength of TRUE vs FALSE statements plus vocal/visual stress (never default to 50%).",
-      "   - deception_probability should closely reflect 100 - global_truth_score.",
-      "   - verdict: deception_probability >= 55 => 'deceptive', <= 44 => 'truthful', 45-54 => 'inconclusive'.",
-      "5. For quality_factors.audio_clarity, include the measured pitch/register if available (e.g., 'Clear · 118 Hz Male Voice').",
+      "1. Split the spoken transcript into EVERY atomic claim in chronological order (index 1, 2, 3...).",
+      "2. For EACH claim, pick verdict: 'true' OR 'false' (NO 'unverified'!). Estimate pitch_delta_hz from the matching chronological acoustic window.",
+      "3. USE BASELINE DELTAS, ACOUSTIC REALITY & COGNITIVE LOAD:",
+      "   - Gender/Name vs Voice/Face: Adult male voice (F0 < 160 Hz or male timbre) claiming 'Marie' or 'I am a girl' => FALSE (88-96% certainty).",
+      "   - Baseline Deviation: If a chronological window shows a pitch spike (+10 Hz or more), jitter jump, or sudden pause hesitation compared to the personal Truth Baseline, weight that statement toward FALSE!",
+      "   - Grill Mode Latency & Contradictions: If follow-up answers took >1800ms latency or contradicted the initial claim, flag the related claim FALSE with high certainty!",
+      "   - Natural, steady delivery matching the personal baseline with no factual contradiction => TRUE.",
+      "4. Compute global_truth_score directly from TRUE vs FALSE claims + behavioral/acoustic evidence. Boost certainty_score (+8-12%) when Personal Baseline or Grill Q&A is present.",
     ]
       .filter(Boolean)
       .join("\n");
@@ -287,35 +398,27 @@ export const analyzeDeception = createServerFn({ method: "POST" })
         statement: String(item?.statement || "").trim(),
         verdict: decisiveVerdict,
         truth_score: truthScore,
-        certainty: clampScore(item?.certainty, 74),
+        certainty: clampScore(item?.certainty, 78),
         evidence_type: String(item?.evidence_type || "acoustic_check"),
-        reason: String(item?.reason || "Evaluated from vocal delivery and contextual plausibility."),
+        pitch_delta_hz: Number.isFinite(Number(item?.pitch_delta_hz)) ? Math.round(Number(item.pitch_delta_hz)) : 0,
+        reason: String(item?.reason || "Evaluated from vocal delivery and baseline comparison."),
       };
     });
 
-    // Anchor global truth score to actual statement breakdown when present
     const avgStatementTruth =
       statementBreakdown.length > 0
-        ? Math.round(
-            statementBreakdown.reduce((acc, s) => acc + s.truth_score, 0) / statementBreakdown.length,
-          )
+        ? Math.round(statementBreakdown.reduce((acc, s) => acc + s.truth_score, 0) / statementBreakdown.length)
         : null;
 
-    const globalTruthScore = clampScore(
-      llmResult?.global_truth_score ?? avgStatementTruth,
-      avgStatementTruth ?? 45,
+    const globalTruthScore = clampScore(llmResult?.global_truth_score ?? avgStatementTruth, avgStatementTruth ?? 45);
+    const deceptionProbability = clampScore(llmResult?.deception_probability, 100 - globalTruthScore);
+    const baseCert = clampScore(llmResult?.certainty_score, 78);
+    const certaintyScore = Math.min(
+      97,
+      baseCert + (data.baseline ? 6 : 0) + (data.grill_qa?.length > 0 ? 5 : 0),
     );
-    const deceptionProbability = clampScore(
-      llmResult?.deception_probability,
-      100 - globalTruthScore,
-    );
-    const certaintyScore = clampScore(llmResult?.certainty_score, 76);
     const verdict =
-      deceptionProbability >= 55
-        ? "deceptive"
-        : deceptionProbability <= 44
-          ? "truthful"
-          : "inconclusive";
+      deceptionProbability >= 55 ? "deceptive" : deceptionProbability <= 44 ? "truthful" : "inconclusive";
 
     const hasVisual = data.frame_urls.length > 0;
     const rawFrames = Array.isArray(llmResult?.frame_analysis) ? llmResult.frame_analysis : [];
@@ -351,12 +454,15 @@ export const analyzeDeception = createServerFn({ method: "POST" })
       micro_expression_score: hasVisual ? clampScore(llmResult?.micro_expression_score, deceptionProbability) : 0,
       gaze_score: hasVisual ? clampScore(llmResult?.gaze_score, deceptionProbability) : 0,
       vocal_score: clampScore(llmResult?.vocal_score, deceptionProbability),
+      baseline_used: Boolean(data.baseline && data.baseline.avg_pitch_hz > 0),
+      baseline_pitch_hz: data.baseline?.avg_pitch_hz || 0,
       summary: String(llmResult?.summary || "Behavioral and acoustic fact-check scan completed."),
       lip_reading_notes: hasVisual
         ? String(llmResult?.lip_reading_notes || "Visual lip cues evaluated across frames.")
-        : "Voice-only scan (no camera frames). Verdict is driven by acoustic voice register, pitch dynamics, and statement-by-statement verification.",
+        : "Voice-only scan (no camera frames). Verdict is driven by personal baseline deltas, vocal register, and statement-by-statement verification.",
       transcript,
       statement_breakdown: statementBreakdown,
+      grill_qa: data.grill_qa || [],
       key_indicators: Array.isArray(llmResult?.key_indicators) ? llmResult.key_indicators.slice(0, 8) : [],
       frame_timeline: frameTimeline,
       quality_factors: {
@@ -370,6 +476,31 @@ export const analyzeDeception = createServerFn({ method: "POST" })
 
     const saved = await base44.entities.DeceptionScan.create(recordPayload);
     return saved;
+  });
+
+export const submitScanFeedback = createServerFn({ method: "POST" })
+  .validator(FeedbackInputSchema)
+  .handler(async ({ data, context }) => {
+    const base44 = context.getBase44();
+    const scan = await base44.entities.DeceptionScan.get(data.scan_id);
+    if (!scan) throw new Error("Scan not found");
+
+    const updatedStatements = (scan.statement_breakdown || []).map((st, idx) => {
+      const num = Number(st.index) || idx + 1;
+      if (num === data.statement_index) {
+        return { ...st, user_actual: data.actual_truth };
+      }
+      return st;
+    });
+
+    const graded = updatedStatements.filter((s) => s.user_actual === "true" || s.user_actual === "false");
+    const hits = graded.filter((s) => s.user_actual === s.verdict).length;
+    const empiricalAccuracy = graded.length > 0 ? Math.round((hits / graded.length) * 100) : 0;
+
+    return base44.entities.DeceptionScan.update(data.scan_id, {
+      statement_breakdown: updatedStatements,
+      empirical_accuracy: empiricalAccuracy,
+    });
   });
 
 export const listScans = createServerFn({ method: "GET" })

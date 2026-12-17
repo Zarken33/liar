@@ -60,6 +60,15 @@
     "vocal_score": {
       "type": "number"
     },
+    "baseline_used": {
+      "type": "boolean"
+    },
+    "baseline_pitch_hz": {
+      "type": "number"
+    },
+    "empirical_accuracy": {
+      "type": "number"
+    },
     "summary": {
       "type": "string"
     },
@@ -92,8 +101,31 @@
           "evidence_type": {
             "type": "string"
           },
+          "pitch_delta_hz": {
+            "type": "number"
+          },
           "reason": {
             "type": "string"
+          },
+          "user_actual": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "grill_qa": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string"
+          },
+          "latency_ms": {
+            "type": "number"
           }
         }
       }

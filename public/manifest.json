@@ -1,0 +1,10 @@
+{
+  "name": "Are You A Liar? — Biometric Deception Lab",
+  "short_name": "Are You A Liar?",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#080c14",
+  "theme_color": "#080c14",
+  "orientation": "portrait-primary",
+  "description": "Real-time 68-point motion-capture lip reading, acoustic voice profiling, and statement-by-statement lie detection."
+}
