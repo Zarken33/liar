@@ -56,17 +56,24 @@ export default function VerdictGauge({ scan }) {
   const dashOffset = circumference - (deception / 100) * circumference;
 
   const isVoiceOnly = scan.modality === "voice" && !(scan.frame_count > 0);
-  const metrics = isVoiceOnly
+  const isUrlScan = scan.modality === "url";
+
+  const metrics = isUrlScan
     ? [
-        { label: "Vocal & Acoustic Deception Stress", value: scan.vocal_score },
+        { label: "Rhetorical & Hype Manipulation Risk", value: scan.vocal_score },
         { label: "Statement Falsehood Ratio", value: deception },
       ]
-    : [
-        { label: "Lip-Reading & Oral Cues", value: scan.lip_reading_score },
-        { label: "Micro-Expression Stress", value: scan.micro_expression_score },
-        { label: "Ocular & Gaze Tension", value: scan.gaze_score },
-        { label: "Vocal & Linguistic Cues", value: scan.vocal_score },
-      ];
+    : isVoiceOnly
+      ? [
+          { label: "Vocal & Acoustic Deception Stress", value: scan.vocal_score },
+          { label: "Statement Falsehood Ratio", value: deception },
+        ]
+      : [
+          { label: "Lip-Reading & Oral Cues", value: scan.lip_reading_score },
+          { label: "Micro-Expression Stress", value: scan.micro_expression_score },
+          { label: "Ocular & Gaze Tension", value: scan.gaze_score },
+          { label: "Vocal & Linguistic Cues", value: scan.vocal_score },
+        ];
 
   return (
     <div className="rounded-2xl border border-border bg-card p-5 sm:p-6 shadow-lg">

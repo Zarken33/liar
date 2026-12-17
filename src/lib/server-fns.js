@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
+import { extractVideoLinkMetadata } from "@/lib/url-extractor.server";
 
 const AudioSegmentSchema = z.object({
   window_index: z.number(),
@@ -45,7 +46,7 @@ const AnalyzeInputSchema = z.object({
   title: z.string().trim().min(1).max(120),
   subject_claim: z.string().trim().max(600).optional().default(""),
   known_facts: z.string().trim().max(1200).optional().default(""),
-  modality: z.enum(["video", "image", "voice"]),
+  modality: z.enum(["video", "image", "voice", "url"]),
   frame_urls: z.array(z.string().url().max(2000)).max(6).optional().default([]),
   frame_timestamps: z.array(z.number().min(0).max(36000)).max(6).optional().default([]),
   audio_url: z.string().url().max(2000).optional(),
@@ -53,6 +54,17 @@ const AnalyzeInputSchema = z.object({
   baseline: BaselineSchema,
   grill_qa: z.array(GrillQaSchema).max(5).optional().default([]),
   manual_transcript: z.string().trim().max(3000).optional().default(""),
+});
+
+const ResolveUrlSchema = z.object({
+  url: z.string().trim().url().max(2000),
+});
+
+const AnalyzeUrlSchema = z.object({
+  url: z.string().trim().url().max(2000),
+  extra_notes: z.string().trim().max(1500).optional().default(""),
+  known_facts: z.string().trim().max(1200).optional().default(""),
+  custom_title: z.string().trim().max(120).optional().default(""),
 });
 
 const LivePulseInputSchema = z.object({
@@ -214,6 +226,156 @@ function clampScore(val, fallback = 50) {
   if (Number.isNaN(num)) return fallback;
   return Math.max(0, Math.min(100, Math.round(num)));
 }
+
+export const resolveVideoUrl = createServerFn({ method: "POST" })
+  .validator(ResolveUrlSchema)
+  .handler(async ({ data }) => {
+    return extractVideoLinkMetadata(data.url);
+  });
+
+export const analyzeVideoUrl = createServerFn({ method: "POST" })
+  .validator(AnalyzeUrlSchema)
+  .handler(async ({ data, context }) => {
+    const base44 = context.getBase44();
+    const meta = await extractVideoLinkMetadata(data.url);
+
+    const combinedClaims = [meta.caption, data.extra_notes].filter(Boolean).join("\n\n");
+    const prompt = [
+      "You are an elite, fearless forensic fact-checker, social-media BS detector, and behavioral analyst.",
+      "CRITICAL RULE: NEVER be cowardly or sit at 50%. Commit decisively to 'true' or 'false' for EVERY SINGLE CLAIM found in the video caption, speech, or metadata using LIVE WEB SEARCH, historical data, financial/scientific logic, and manipulation/hype detection!",
+      "",
+      `Source URL: ${meta.source_url}`,
+      `Platform: ${meta.platform.toUpperCase()}`,
+      `Creator / Author: ${meta.author}`,
+      `Title: ${meta.title}`,
+      data.known_facts ? `KNOWN GROUND-TRUTH FACTS PROVIDED BY USER: "${data.known_facts}"` : "",
+      combinedClaims
+        ? `EXTRACTED VIDEO CAPTION / SPOKEN CLAIMS:\n"""\n${combinedClaims}\n"""`
+        : `No caption extracted directly from HTML — use live web search on the URL/title (${meta.source_url}, ${meta.title}) to analyze the video's claims!`,
+      "",
+      "FORENSIC VERIFICATION RULES:",
+      "1. Extract EVERY distinct factual, financial, historical, or personal claim from the video in chronological order (index 1, 2, 3..., up to 10 key claims).",
+      "2. Fact-check EACH claim rigorously using live internet context:",
+      "   - Check market/current-event claims (e.g., is the S&P 500, Nasdaq, or Bitcoin actually crashing around the post date, or exaggerating normal volatility?).",
+      "   - Check mathematical/historical impossibilities (e.g., claiming '60 years of historical data across 7 assets' when one of those assets like Bitcoin has only existed ~17 years; checking dot-com / 2008 drawdown percentages accurately).",
+      "   - Check unverified influencer hype / sales-funnel red flags (e.g., 'grown my account 4x', 'no emotional decisions', 'comment keyword for free Discord' — evaluate plausibility, cherry-picking, survivorship bias, and deceptive framing!).",
+      "3. For EACH claim, commit to verdict: 'true' OR 'false' (NO 'unverified'!) with calibrated certainty % and a sharp 1-2 sentence explanation citing concrete facts.",
+      "4. Flag manipulation tactics in key_indicators (e.g., Fear-Mongering Hook, Unverified ROI Claim, Lead-Gen Funnel, Historical Data Overclaim, Contradiction).",
+      "5. Compute global_truth_score (0-100) and deception_probability (0-100, roughly 100 - global_truth_score) directly from the true vs false claims and hype/deception signals.",
+      "6. For frame_analysis, if a cover image is attached, include 1 entry for frame_index 0 analyzing the speaker's visual framing/expression; otherwise return an empty array.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    let llmResult;
+    // Try with thumbnail image if available (YouTube/public images work cleanly; Instagram signed CDN URLs may refuse remote fetch, so fall back smoothly to text+web search!)
+    const canAttachThumb = Boolean(meta.thumbnail_url && !meta.thumbnail_url.includes("cdninstagram.com"));
+    try {
+      llmResult = await base44.asServiceRole.integrations.Core.InvokeLLM({
+        prompt,
+        file_urls: canAttachThumb ? [meta.thumbnail_url] : undefined,
+        add_context_from_internet: true,
+        model: "gemini_3_8_flash",
+        response_json_schema: ANALYSIS_JSON_SCHEMA,
+      });
+    } catch {
+      llmResult = await base44.asServiceRole.integrations.Core.InvokeLLM({
+        prompt,
+        add_context_from_internet: true,
+        model: "gemini_3_8_flash",
+        response_json_schema: ANALYSIS_JSON_SCHEMA,
+      });
+    }
+
+    const rawStatements = Array.isArray(llmResult?.statement_breakdown) ? llmResult.statement_breakdown : [];
+    const statementBreakdown = rawStatements.slice(0, 12).map((item, idx) => {
+      const truthScore = clampScore(item?.truth_score, item?.verdict === "true" ? 78 : 22);
+      const decisiveVerdict =
+        item?.verdict === "true" || item?.verdict === "false"
+          ? item.verdict
+          : truthScore >= 50
+            ? "true"
+            : "false";
+      return {
+        index: Number(item?.index) || idx + 1,
+        statement: String(item?.statement || "").trim(),
+        verdict: decisiveVerdict,
+        truth_score: truthScore,
+        certainty: clampScore(item?.certainty, 78),
+        evidence_type: String(item?.evidence_type || "fact_check"),
+        pitch_delta_hz: 0,
+        reason: String(item?.reason || "Fact-checked against live web data and forensic rhetoric analysis."),
+      };
+    });
+
+    const avgStatementTruth =
+      statementBreakdown.length > 0
+        ? Math.round(statementBreakdown.reduce((acc, s) => acc + s.truth_score, 0) / statementBreakdown.length)
+        : null;
+
+    const globalTruthScore = clampScore(llmResult?.global_truth_score ?? avgStatementTruth, avgStatementTruth ?? 42);
+    const deceptionProbability = clampScore(llmResult?.deception_probability, 100 - globalTruthScore);
+    const certaintyScore = clampScore(llmResult?.certainty_score, 82);
+    const verdict =
+      deceptionProbability >= 55 ? "deceptive" : deceptionProbability <= 44 ? "truthful" : "inconclusive";
+
+    const frameTimeline = meta.thumbnail_url
+      ? [
+          {
+            frame_index: 1,
+            timestamp_sec: 0,
+            tension_score: deceptionProbability,
+            lip_cue: String(llmResult?.frame_analysis?.[0]?.lip_cue || "Cover frame / presentation posture"),
+            expression_note: String(
+              llmResult?.frame_analysis?.[0]?.expression_note ||
+                `Source: ${meta.platform.toUpperCase()} (${meta.author})`,
+            ),
+            thumbnail_url: meta.thumbnail_url,
+          },
+        ]
+      : [];
+
+    const recordPayload = {
+      title: data.custom_title?.trim() || meta.title.slice(0, 115),
+      subject_claim: meta.title,
+      known_facts: data.known_facts || "",
+      source_url: meta.source_url,
+      source_platform: meta.platform,
+      source_author: meta.author,
+      embed_url: meta.embed_url || "",
+      modality: "url",
+      verdict,
+      deception_probability: deceptionProbability,
+      global_truth_score: globalTruthScore,
+      certainty_score: certaintyScore,
+      lip_reading_score: clampScore(llmResult?.lip_reading_score, 0),
+      micro_expression_score: clampScore(llmResult?.micro_expression_score, 0),
+      gaze_score: clampScore(llmResult?.gaze_score, 0),
+      vocal_score: clampScore(llmResult?.vocal_score, deceptionProbability),
+      summary: String(llmResult?.summary || "Web video fact-check and manipulation analysis complete."),
+      lip_reading_notes: String(
+        llmResult?.lip_reading_notes ||
+          `Analyzed ${meta.platform.toUpperCase()} link from ${meta.author}. Claims verified with live web search and persuasion/manipulation detection.`,
+      ),
+      transcript: combinedClaims,
+      statement_breakdown: statementBreakdown,
+      key_indicators: Array.isArray(llmResult?.key_indicators) ? llmResult.key_indicators.slice(0, 8) : [],
+      frame_timeline: frameTimeline,
+      quality_factors: {
+        lighting: meta.thumbnail_url ? "Cover Frame Extracted" : "Web Metadata Only",
+        face_visibility: meta.direct_video_url ? "Direct Video Stream" : `${meta.platform.toUpperCase()} Embed`,
+        lip_clarity: meta.direct_video_url ? "Live Mocap Capable" : "Caption + Web Fact Check",
+        audio_clarity: combinedClaims ? `${combinedClaims.length} chars extracted` : "Web Search Grounded",
+      },
+      frame_count: frameTimeline.length,
+    };
+
+    const saved = await base44.entities.DeceptionScan.create(recordPayload);
+    return {
+      scan: saved,
+      meta,
+    };
+  });
 
 export const generateGrillQuestions = createServerFn({ method: "POST" })
   .validator(GrillGenerateSchema)
@@ -507,7 +669,7 @@ export const listScans = createServerFn({ method: "GET" })
   .validator(
     z
       .object({
-        modality: z.enum(["all", "video", "image", "voice"]).optional(),
+        modality: z.enum(["all", "video", "image", "voice", "url"]).optional(),
         verdict: z.enum(["all", "truthful", "inconclusive", "deceptive"]).optional(),
       })
       .optional(),

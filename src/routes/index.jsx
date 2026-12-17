@@ -5,6 +5,7 @@ import {
   Activity,
   ChevronDown,
   ChevronUp,
+  Globe,
   ImageIcon,
   ListChecks,
   Loader2,
@@ -24,6 +25,7 @@ import { Input } from "@/components/ui/input";
 import BaselineCalibrationCard from "@/components/scanner/BaselineCalibrationCard";
 import GrillModePanel from "@/components/scanner/GrillModePanel";
 import LiveWebcamScanner from "@/components/scanner/LiveWebcamScanner";
+import UrlScannerPanel from "@/components/scanner/UrlScannerPanel";
 import VideoScannerPanel from "@/components/scanner/VideoScannerPanel";
 import ImageScannerPanel from "@/components/scanner/ImageScannerPanel";
 import VoiceScannerPanel from "@/components/scanner/VoiceScannerPanel";
@@ -32,20 +34,21 @@ import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/")({
   head: () => ({
-    meta: [{ title: "Are You A Liar? — Motion-Capture & Statement Fact-Check Lie Detector" }],
+    meta: [{ title: "Are You A Liar? — Live Webcam, Social Link & Statement Fact-Check Lie Detector" }],
   }),
   component: ScannerHomePage,
 });
 
 const MODES = [
-  { id: "live", label: "Live Webcam", sub: "68-pt mocap + live odds", icon: Radio },
-  { id: "video", label: "Video & Lips", sub: "Mocap HUD + frames", icon: Video },
-  { id: "voice", label: "Voice & Facts", sub: "Pitch + statement calls", icon: Mic },
-  { id: "image", label: "Photo / Face", sub: "Single-frame micro-cues", icon: ImageIcon },
+  { id: "live", label: "Live Webcam", sub: "68-pt mocap + odds", icon: Radio },
+  { id: "url", label: "IG / YT Link", sub: "Live HUD + silent bulk", icon: Globe },
+  { id: "video", label: "Video & Lips", sub: "Upload + frame scan", icon: Video },
+  { id: "voice", label: "Voice & Facts", sub: "Pitch + claims", icon: Mic },
+  { id: "image", label: "Photo / Face", sub: "Micro-expression", icon: ImageIcon },
 ];
 
 function ScannerHomePage() {
-  const [modality, setModality] = useState("live");
+  const [modality, setModality] = useState("url");
   const [baseline, setBaseline] = useState(null);
   const [showContextFields, setShowContextFields] = useState(false);
   const [title, setTitle] = useState("");
@@ -93,7 +96,7 @@ function ScannerHomePage() {
   };
 
   const handleAnalyze = async () => {
-    if (!canAnalyze || isAnalyzing || modality === "live") return;
+    if (!canAnalyze || isAnalyzing || modality === "live" || modality === "url") return;
     setIsAnalyzing(true);
     setResult(null);
 
@@ -180,14 +183,14 @@ function ScannerHomePage() {
           <div className="space-y-1">
             <div className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-primary">
               <Sparkles className="h-3 w-3" />
-              Baseline Calibration · 68-Pt Mocap · Grill Mode · TRUE/FALSE Breakdown
+              IG / YouTube Link Scanner · 68-Pt Mocap · Baseline &amp; Grill Mode
             </div>
             <h1 className="font-heading text-2xl sm:text-3xl font-bold tracking-tight">
               Are You A Liar?
             </h1>
             <p className="max-w-2xl text-xs sm:text-sm text-muted-foreground">
-              Calibrate your resting truth pitch, run live motion-capture or cognitive-load grilling, and grade every
-              statement <span className="text-truth font-semibold">TRUE</span> or{" "}
+              Analyze Instagram Reels, YouTube videos, live webcam feeds, or voice recordings — live on screen or in
+              silent bulk batches — grading every claim <span className="text-truth font-semibold">TRUE</span> or{" "}
               <span className="text-deception font-semibold">FALSE</span>.
             </p>
           </div>
@@ -204,9 +207,9 @@ function ScannerHomePage() {
         <ScanResultView scan={result} onReset={handleReset} showDossierLink />
       ) : (
         <div className="space-y-4">
-          <BaselineCalibrationCard baseline={baseline} onBaselineChange={setBaseline} />
+          {modality !== "url" && <BaselineCalibrationCard baseline={baseline} onBaselineChange={setBaseline} />}
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             {MODES.map(({ id, label, sub, icon: Icon }) => {
               const active = modality === id;
               return (
@@ -216,7 +219,7 @@ function ScannerHomePage() {
                   disabled={isAnalyzing}
                   onClick={() => setModality(id)}
                   className={cn(
-                    "flex flex-col items-start gap-0.5 rounded-xl border p-3 sm:p-3.5 text-left transition-all",
+                    "flex flex-col items-start gap-0.5 rounded-xl border p-3 text-left transition-all",
                     active
                       ? "border-primary bg-primary/10 shadow-sm ring-1 ring-primary/40"
                       : "border-border bg-card hover:border-primary/40 hover:bg-secondary/40",
@@ -224,14 +227,13 @@ function ScannerHomePage() {
                 >
                   <Icon className={cn("h-5 w-5", active ? "text-primary" : "text-muted-foreground")} />
                   <span className="font-heading text-xs sm:text-sm font-semibold leading-tight mt-0.5">{label}</span>
-                  <span className="text-[10px] sm:text-[11px] text-muted-foreground">{sub}</span>
+                  <span className="text-[10px] text-muted-foreground">{sub}</span>
                 </button>
               );
             })}
           </div>
 
           <div className="rounded-2xl border border-border bg-card p-3.5 sm:p-6 space-y-4">
-            {/* Mobile-clean collapsible context & known facts */}
             <div className="rounded-xl border border-border/70 bg-background/50">
               <button
                 type="button"
@@ -291,6 +293,14 @@ function ScannerHomePage() {
               />
             )}
 
+            {modality === "url" && (
+              <UrlScannerPanel
+                knownFacts={knownFacts}
+                customTitle={title}
+                onOpenScanDossier={(scan) => setResult(scan)}
+              />
+            )}
+
             {modality === "video" && (
               <VideoScannerPanel
                 frames={videoFrames}
@@ -302,11 +312,7 @@ function ScannerHomePage() {
             )}
 
             {modality === "image" && (
-              <ImageScannerPanel
-                frame={imageFrame}
-                onFrameChange={setImageFrame}
-                disabled={isAnalyzing}
-              />
+              <ImageScannerPanel frame={imageFrame} onFrameChange={setImageFrame} disabled={isAnalyzing} />
             )}
 
             {modality === "voice" && (
@@ -341,7 +347,7 @@ function ScannerHomePage() {
               </div>
             )}
 
-            {modality !== "live" && (
+            {modality !== "live" && modality !== "url" && (
               <Button
                 type="button"
                 size="lg"
@@ -366,9 +372,9 @@ function ScannerHomePage() {
 
           <div className="grid gap-3 sm:grid-cols-3 text-xs">
             {[
-              ["10s Personal Truth Baseline", "Locks your resting vocal pitch (Hz) & cadence so subtle lies produce measurable deltas."],
-              ["Cognitive-Load Grill Mode", "Fires 3 surprise follow-up traps and logs millisecond response latency to break rehearsed lies."],
-              ["Ground-Truth Feedback Loop", "Grade every claim True/Lie after scanning to track real empirical accuracy over time."],
+              ["IG, YouTube & Web Links", "Watch live with synchronized claim-by-claim TRUE/FALSE HUD, or drop up to 10 links in Silent Bulk Queue."],
+              ["10s Truth Baseline + Grill", "Locks your resting vocal pitch (Hz) and fires cognitive-load follow-up traps to expose good liars."],
+              ["Ground-Truth Accuracy Loop", "Grade every claim True/Lie after scanning and export 9:16 shareable verdict cards."],
             ].map(([heading, desc]) => (
               <div key={heading} className="rounded-xl border border-border/70 bg-card/60 p-4 space-y-1">
                 <div className="flex items-center gap-1.5 font-heading font-semibold text-foreground">

@@ -11,17 +11,31 @@
     "known_facts": {
       "type": "string"
     },
+    "source_url": {
+      "type": "string"
+    },
+    "source_platform": {
+      "type": "string"
+    },
+    "source_author": {
+      "type": "string"
+    },
+    "embed_url": {
+      "type": "string"
+    },
     "modality": {
       "type": "string",
       "enum": [
         "video",
         "image",
-        "voice"
+        "voice",
+        "url"
       ],
       "enumColors": [
         "blue",
         "purple",
-        "green"
+        "green",
+        "pink"
       ],
       "default": "video"
     },

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { AlertTriangle, CheckCircle2, HelpCircle, History, ImageIcon, Mic, Target, Trash2, Video } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Globe, HelpCircle, History, ImageIcon, Mic, Target, Trash2, Video } from "lucide-react";
 import { toast } from "sonner";
 import { deleteScan, listScans } from "@/lib/server-fns";
 import { Button } from "@/components/ui/button";
@@ -21,7 +21,7 @@ const VERDICT_STYLE = {
   truthful: { label: "Truthful", cls: "border-truth/40 bg-truth/15 text-truth", icon: CheckCircle2 },
 };
 
-const MODALITY_ICON = { video: Video, image: ImageIcon, voice: Mic };
+const MODALITY_ICON = { video: Video, image: ImageIcon, voice: Mic, url: Globe };
 
 function HistoryPage() {
   const scans = Route.useLoaderData() || [];
@@ -60,7 +60,7 @@ function HistoryPage() {
             Case History &amp; Accuracy Lab
           </h1>
           <p className="text-xs sm:text-sm text-muted-foreground">
-            Saved multi-modal deception dossiers and verified empirical accuracy over time.
+            Saved multi-modal &amp; social link deception dossiers with verified empirical accuracy.
           </p>
         </div>
         <Button asChild size="sm">
@@ -93,16 +93,21 @@ function HistoryPage() {
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        {["all", "video", "image", "voice"].map((m) => (
+        {[
+          ["all", "All"],
+          ["url", "IG / YT Links"],
+          ["video", "Video"],
+          ["voice", "Voice"],
+          ["image", "Image"],
+        ].map(([m, label]) => (
           <Button
             key={m}
             type="button"
             size="sm"
             variant={modalityFilter === m ? "default" : "secondary"}
             onClick={() => setModalityFilter(m)}
-            className="capitalize"
           >
-            {m === "all" ? "All Modalities" : m}
+            {label}
           </Button>
         ))}
         <div className="w-full sm:w-auto sm:ml-auto flex flex-wrap gap-2">
@@ -147,7 +152,7 @@ function HistoryPage() {
                     </span>
                     <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
                       <MIcon className="h-3 w-3" />
-                      {scan.modality}
+                      {scan.source_platform || scan.modality}
                     </span>
                     {scan.baseline_used && (
                       <span className="rounded-full border border-truth/35 bg-truth/10 px-2 py-0.5 font-mono text-[10px] text-truth">

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Copy, ExternalLink, RotateCcw, ShieldAlert } from "lucide-react";
+import { Copy, ExternalLink, Globe, RotateCcw, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import VerdictGauge from "@/components/scanner/VerdictGauge";
@@ -27,13 +27,14 @@ export default function ScanResultView({ scan: initialScan, onReset, showDossier
     const text = [
       `Are You A Liar? — Forensic Report`,
       `Title: ${scan.title}`,
+      scan.source_url ? `Source URL: ${scan.source_url}` : "",
       `Verdict: ${String(scan.verdict || "").toUpperCase()}`,
       `Global Truth Score: ${scan.global_truth_score ?? 100 - (scan.deception_probability || 0)}%`,
       `Deception Probability: ${scan.deception_probability}%`,
       `Analysis Certainty: ${scan.certainty_score}%`,
       `Summary: ${scan.summary}`,
       statementsText ? `Statement Breakdown:\n${statementsText}` : "",
-      `Lip-Reading Notes: ${scan.lip_reading_notes}`,
+      `Notes: ${scan.lip_reading_notes}`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -44,14 +45,27 @@ export default function ScanResultView({ scan: initialScan, onReset, showDossier
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0 space-y-1">
           <h2 className="font-heading text-xl font-bold tracking-tight text-foreground">
             {scan.title}
           </h2>
-          <p className="font-mono text-xs uppercase text-muted-foreground">
-            MODALITY: {scan.modality} · REPORT ID: {String(scan.id || "").slice(0, 10)}
-            {scan.baseline_used ? ` · BASELINE ${scan.baseline_pitch_hz}Hz` : ""}
-          </p>
+          <div className="flex flex-wrap items-center gap-2 font-mono text-xs uppercase text-muted-foreground">
+            <span>MODALITY: {scan.modality}</span>
+            <span>· REPORT ID: {String(scan.id || "").slice(0, 10)}</span>
+            {scan.baseline_used ? <span>· BASELINE {scan.baseline_pitch_hz}Hz</span> : null}
+            {scan.source_url && (
+              <a
+                href={scan.source_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-full border border-primary/35 bg-primary/10 px-2 py-0.5 text-[10px] text-primary hover:bg-primary/20 normal-case"
+              >
+                <Globe className="h-3 w-3" />
+                {(scan.source_platform || "link").toUpperCase()} {scan.source_author ? `· ${scan.source_author}` : ""}
+                <ExternalLink className="h-2.5 w-2.5" />
+              </a>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
