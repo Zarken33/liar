@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { Activity, ImageIcon, Loader2, Mic, ScanFace, Sparkles, Video } from "lucide-react";
+import { Activity, ImageIcon, Loader2, Mic, Radio, ScanFace, Sparkles, Video } from "lucide-react";
 import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
 import { analyzeDeception } from "@/lib/server-fns";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import LiveWebcamScanner from "@/components/scanner/LiveWebcamScanner";
 import VideoScannerPanel from "@/components/scanner/VideoScannerPanel";
 import ImageScannerPanel from "@/components/scanner/ImageScannerPanel";
 import VoiceScannerPanel from "@/components/scanner/VoiceScannerPanel";
@@ -15,19 +16,20 @@ import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/")({
   head: () => ({
-    meta: [{ title: "Are You A Liar? — Multi-Modal Lie Detector" }],
+    meta: [{ title: "Are You A Liar? — Live Webcam & Multi-Modal Lie Detector" }],
   }),
   component: ScannerHomePage,
 });
 
 const MODES = [
-  { id: "video", label: "Video & Lip Reading", sub: "Frame-by-frame + voice", icon: Video },
+  { id: "live", label: "Live Webcam", sub: "Real-time polygraph HUD", icon: Radio },
+  { id: "video", label: "Video & Lips", sub: "Animated HUD + frames", icon: Video },
   { id: "image", label: "Photo / Face", sub: "Single-frame micro-cues", icon: ImageIcon },
   { id: "voice", label: "Voice & Speech", sub: "Audio stress + transcript", icon: Mic },
 ];
 
 function ScannerHomePage() {
-  const [modality, setModality] = useState("video");
+  const [modality, setModality] = useState("live");
   const [title, setTitle] = useState("");
   const [subjectClaim, setSubjectClaim] = useState("");
   const [videoFrames, setVideoFrames] = useState([]);
@@ -59,7 +61,7 @@ function ScannerHomePage() {
   };
 
   const handleAnalyze = async () => {
-    if (!canAnalyze || isAnalyzing) return;
+    if (!canAnalyze || isAnalyzing || modality === "live") return;
     setIsAnalyzing(true);
     setResult(null);
 
@@ -83,7 +85,7 @@ function ScannerHomePage() {
             const uploadedAudio = await base44.integrations.Core.UploadPublicFile({ file: videoAudioFile });
             if (uploadedAudio?.file_url) audioUrl = uploadedAudio.file_url;
           } catch {
-            // Video may be silent or exceed audio limits; continue with visual frames
+            // Video may be silent; proceed with visual frames
           }
         }
       } else if (modality === "image" && imageFrame) {
@@ -127,20 +129,21 @@ function ScannerHomePage() {
   };
 
   return (
-    <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8 space-y-6">
-      <section className="rounded-2xl border border-border/80 bg-card/80 p-5 sm:p-6 relative overflow-hidden">
+    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8 space-y-6">
+      <section className="rounded-2xl border border-border/80 bg-card/85 p-5 sm:p-6 relative overflow-hidden">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-primary">
               <Sparkles className="h-3 w-3" />
-              Frame-by-Frame Lip Reading & Multi-Modal Polygraph
+              Live Webcam Polygraph · Animated Lip Tracking · Real-Time Odds
             </div>
             <h1 className="font-heading text-2xl sm:text-3xl font-bold tracking-tight">
               Are You A Liar?
             </h1>
             <p className="max-w-2xl text-xs sm:text-sm text-muted-foreground">
-              Scan video frame-by-frame for lip tension and micro-expressions, inspect photos, or analyze voice
-              recordings — every verdict comes with a calibrated <span className="text-foreground font-medium">Certainty Percentage</span>.
+              Watch live webcam feeds or uploaded videos with animated lip-tracking HUDs, live Truth vs. Lie
+              probabilities, odds ratios, and calibrated{" "}
+              <span className="text-foreground font-medium">Certainty Percentages</span>.
             </p>
           </div>
         </div>
@@ -150,7 +153,7 @@ function ScannerHomePage() {
         <ScanResultView scan={result} onReset={handleReset} showDossierLink />
       ) : (
         <div className="space-y-5">
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             {MODES.map(({ id, label, sub, icon: Icon }) => {
               const active = modality === id;
               return (
@@ -168,7 +171,7 @@ function ScannerHomePage() {
                 >
                   <Icon className={cn("h-5 w-5", active ? "text-primary" : "text-muted-foreground")} />
                   <span className="font-heading text-xs sm:text-sm font-semibold leading-tight">{label}</span>
-                  <span className="hidden sm:inline text-[11px] text-muted-foreground">{sub}</span>
+                  <span className="text-[11px] text-muted-foreground">{sub}</span>
                 </button>
               );
             })}
@@ -178,7 +181,7 @@ function ScannerHomePage() {
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-muted-foreground">
-                  Question or Claim Being Tested (Optional)
+                  Question or Claim Being Tested (Boosts Certainty %)
                 </label>
                 <Input
                   value={subjectClaim}
@@ -195,18 +198,27 @@ function ScannerHomePage() {
                 <Input
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Interview Clip #1"
+                  placeholder="e.g. Live Interview #1"
                   disabled={isAnalyzing}
                   className="bg-background/70"
                 />
               </div>
             </div>
 
+            {modality === "live" && (
+              <LiveWebcamScanner
+                subjectClaim={subjectClaim}
+                title={title}
+                onSavedDossier={(scan) => setResult(scan)}
+              />
+            )}
+
             {modality === "video" && (
               <VideoScannerPanel
                 frames={videoFrames}
                 onFramesChange={setVideoFrames}
                 onAudioBlobChange={setVideoAudioFile}
+                subjectClaim={subjectClaim}
                 disabled={isAnalyzing}
               />
             )}
@@ -241,32 +253,34 @@ function ScannerHomePage() {
               </div>
             )}
 
-            <Button
-              type="button"
-              size="lg"
-              className="w-full h-12 font-heading text-base font-semibold"
-              disabled={!canAnalyze || isAnalyzing}
-              onClick={handleAnalyze}
-            >
-              {isAnalyzing ? (
-                <>
-                  <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                  Analyzing Behavioral Signals...
-                </>
-              ) : (
-                <>
-                  <ScanFace className="mr-2 h-5 w-5" />
-                  Run Deception Analysis
-                </>
-              )}
-            </Button>
+            {modality !== "live" && (
+              <Button
+                type="button"
+                size="lg"
+                className="w-full h-12 font-heading text-base font-semibold"
+                disabled={!canAnalyze || isAnalyzing}
+                onClick={handleAnalyze}
+              >
+                {isAnalyzing ? (
+                  <>
+                    <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+                    Analyzing Behavioral Signals...
+                  </>
+                ) : (
+                  <>
+                    <ScanFace className="mr-2 h-5 w-5" />
+                    {modality === "video" ? "Run Full Multi-Frame Forensic Dossier" : "Run Deception Analysis"}
+                  </>
+                )}
+              </Button>
+            )}
           </div>
 
           <div className="grid gap-3 sm:grid-cols-3 text-xs">
             {[
-              ["Lip-Reading Engine", "Detects lip compression, asymmetric smirks, pursed lips, and speech-lip incongruence."],
-              ["Frame-by-Frame Timeline", "Tracks tension spikes across chronological frames so fleeting micro-expressions aren't missed."],
-              ["Calibrated Certainty %", "Reports exact reliability based on lighting, lip visibility, audio clarity, and signal convergence."],
+              ["Live Animated Lip HUD", "Real-time lip contour & velocity bars animate as the subject speaks on live webcam or uploaded video."],
+              ["Truth vs. Lie Odds Ratio", "Instant split-bar probabilities (e.g. 74% Truth vs 26% Lie · 2.8:1) with scrolling polygraph trace."],
+              ["Calibrated Certainty %", "Reports exact reliability based on lighting, lip visibility, audio clarity, and AI pulse convergence."],
             ].map(([heading, desc]) => (
               <div key={heading} className="rounded-xl border border-border/70 bg-card/60 p-4 space-y-1">
                 <div className="flex items-center gap-1.5 font-heading font-semibold text-foreground">

@@ -11,6 +11,39 @@ const AnalyzeInputSchema = z.object({
   manual_transcript: z.string().trim().max(3000).optional().default(""),
 });
 
+const LivePulseInputSchema = z.object({
+  frame_url: z.string().url().max(2000),
+  subject_claim: z.string().trim().max(400).optional().default(""),
+  lip_motion_avg: z.number().min(0).max(100).optional().default(40),
+});
+
+const LIVE_PULSE_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    lie_probability: { type: "number" },
+    certainty_score: { type: "number" },
+    lip_tension: { type: "number" },
+    micro_tension: { type: "number" },
+    ocular_tension: { type: "number" },
+    situation_label: {
+      type: "string",
+      enum: ["TRUTH SIGNAL", "CALM BASELINE", "STRESS SPIKE", "DECEPTION ALERT"],
+    },
+    lip_cue: { type: "string" },
+    live_note: { type: "string" },
+  },
+  required: [
+    "lie_probability",
+    "certainty_score",
+    "lip_tension",
+    "micro_tension",
+    "ocular_tension",
+    "situation_label",
+    "lip_cue",
+    "live_note",
+  ],
+};
+
 const ANALYSIS_JSON_SCHEMA = {
   type: "object",
   properties: {
@@ -109,6 +142,41 @@ function clampScore(val, fallback = 50) {
   if (Number.isNaN(num)) return fallback;
   return Math.max(0, Math.min(100, Math.round(num)));
 }
+
+export const livePulseAnalyze = createServerFn({ method: "POST" })
+  .validator(LivePulseInputSchema)
+  .handler(async ({ data, context }) => {
+    const base44 = context.getBase44();
+    const prompt = [
+      "You are a real-time forensic lip-reading and micro-expression analyzer.",
+      "Inspect this single live camera frame rapidly and accurately.",
+      data.subject_claim ? `Question/Claim being tested: "${data.subject_claim}"` : "No specific claim provided.",
+      `Recent live lip motion energy: ${Math.round(data.lip_motion_avg)}%.`,
+      "Evaluate lip posture (compression, pursing, asymmetric smirk, relaxed speech), brow/eye tension, and overall deception vs truthfulness odds.",
+      "Be calibrated on certainty_score (lower if face is blurry/dark/not visible, higher if crisp frontal face with clear lips).",
+      "Keep lip_cue under 10 words and live_note under 18 words.",
+    ].join("\n");
+
+    const res = await base44.asServiceRole.integrations.Core.InvokeLLM({
+      prompt,
+      file_urls: [data.frame_url],
+      response_json_schema: LIVE_PULSE_JSON_SCHEMA,
+      model: "gemini_3_8_flash",
+    });
+
+    const lieProb = clampScore(res?.lie_probability, 42);
+    return {
+      lie_probability: lieProb,
+      truth_probability: 100 - lieProb,
+      certainty_score: clampScore(res?.certainty_score, 68),
+      lip_tension: clampScore(res?.lip_tension, lieProb),
+      micro_tension: clampScore(res?.micro_tension, lieProb),
+      ocular_tension: clampScore(res?.ocular_tension, 40),
+      situation_label: res?.situation_label || (lieProb >= 62 ? "DECEPTION ALERT" : lieProb <= 38 ? "TRUTH SIGNAL" : "STRESS SPIKE"),
+      lip_cue: String(res?.lip_cue || "Active oral baseline"),
+      live_note: String(res?.live_note || "Monitoring facial micro-expressions and lip alignment."),
+    };
+  });
 
 export const analyzeDeception = createServerFn({ method: "POST" })
   .validator(AnalyzeInputSchema)

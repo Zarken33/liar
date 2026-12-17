@@ -1,16 +1,45 @@
 import { useEffect, useRef, useState } from "react";
-import { Camera, Film, Plus, RefreshCw, Square, Trash2, Upload, Video } from "lucide-react";
+import { useServerFn } from "@tanstack/react-start";
+import { Camera, Eye, Film, Pause, Play, Plus, RefreshCw, Sparkles, Square, Trash2, Upload, Video } from "lucide-react";
 import { toast } from "sonner";
+import { base44 } from "@/api/base44Client";
+import { livePulseAnalyze } from "@/lib/server-fns";
 import { Button } from "@/components/ui/button";
 import { captureVideoFrameAsFile, extractKeyFramesFromVideo } from "@/lib/frame-extractor";
+import { createBiometricFrameAnalyzer } from "@/lib/live-biometrics";
+import LiveBiometricHud from "@/components/scanner/LiveBiometricHud";
+import LiveInfographicsPanel from "@/components/scanner/LiveInfographicsPanel";
 
-export default function VideoScannerPanel({ frames, onFramesChange, onAudioBlobChange, disabled }) {
+export default function VideoScannerPanel({
+  frames,
+  onFramesChange,
+  onAudioBlobChange,
+  subjectClaim,
+  disabled,
+}) {
   const [isRecording, setIsRecording] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [facingMode, setFacingMode] = useState("user");
   const [elapsed, setElapsed] = useState(0);
   const [extracting, setExtracting] = useState(false);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState("");
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [showHud, setShowHud] = useState(true);
+  const [aiCalibrating, setAiCalibrating] = useState(false);
+
+  const [liveMetrics, setLiveMetrics] = useState({
+    lieProbability: 34,
+    certaintyScore: 74,
+    lipMotion: 18,
+    ocularMotion: 14,
+    lipAsymmetry: 16,
+    microTension: 24,
+    situationLabel: "CALM BASELINE",
+    lipCue: "Press Play to watch live animated lip-tracking & real-time odds.",
+    liveNote: "Play the video to watch real-time lip animations, tension shifts, and Truth vs. Lie odds.",
+  });
+  const [traceHistory, setTraceHistory] = useState([]);
+  const [liveEvents, setLiveEvents] = useState([]);
 
   const liveVideoRef = useRef(null);
   const playbackVideoRef = useRef(null);
@@ -19,6 +48,11 @@ export default function VideoScannerPanel({ frames, onFramesChange, onAudioBlobC
   const chunksRef = useRef([]);
   const timerRef = useRef(null);
   const fileInputRef = useRef(null);
+  const analyzerRef = useRef(null);
+  const playSampleRef = useRef(null);
+  const aiBaseRef = useRef({ lie: 34, certainty: 74 });
+
+  const runLivePulse = useServerFn(livePulseAnalyze);
 
   const stopCamera = () => {
     if (timerRef.current) clearInterval(timerRef.current);
@@ -33,8 +67,77 @@ export default function VideoScannerPanel({ frames, onFramesChange, onAudioBlobC
   useEffect(() => {
     return () => {
       stopCamera();
+      if (playSampleRef.current) clearInterval(playSampleRef.current);
     };
   }, []);
+
+  // Real-time lip & tension tracking while uploaded/recorded video plays!
+  useEffect(() => {
+    if (playSampleRef.current) clearInterval(playSampleRef.current);
+    if (!isPlaying || !playbackVideoRef.current) return;
+
+    if (!analyzerRef.current) analyzerRef.current = createBiometricFrameAnalyzer();
+
+    playSampleRef.current = setInterval(() => {
+      const vid = playbackVideoRef.current;
+      if (!vid || vid.paused || vid.ended) return;
+      const sample = analyzerRef.current.sample(vid);
+      if (!sample) return;
+
+      const t = Number((vid.currentTime || 0).toFixed(1));
+      const liveLie = Math.max(
+        5,
+        Math.min(95, Math.round(aiBaseRef.current.lie * 0.6 + sample.microTension * 0.4)),
+      );
+      const liveCert = Math.max(48, Math.min(94, Math.round(aiBaseRef.current.certainty * sample.lightingQuality)));
+      const situation =
+        liveLie >= 62
+          ? "DECEPTION ALERT"
+          : liveLie <= 38
+            ? "TRUTH SIGNAL"
+            : sample.lipMotion > 52
+              ? "STRESS SPIKE"
+              : "CALM BASELINE";
+
+      setLiveMetrics((prev) => ({
+        ...prev,
+        lieProbability: liveLie,
+        certaintyScore: liveCert,
+        lipMotion: sample.lipMotion,
+        ocularMotion: sample.ocularMotion,
+        lipAsymmetry: sample.lipAsymmetry,
+        microTension: sample.microTension,
+        situationLabel: situation,
+        lipCue:
+          sample.lipMotion > 55
+            ? `Active lip movement (${sample.lipMotion}%) · Asymmetry ${sample.lipAsymmetry}%`
+            : sample.lipAsymmetry > 40
+              ? "Unilateral mouth corner tension detected"
+              : "Tracking lip contour & oral cadence",
+      }));
+
+      if (sample.sampleCount % 3 === 0) {
+        setTraceHistory((prev) =>
+          [...prev, { t: `${t}s`, lie: liveLie, lip: sample.lipMotion }].slice(-30),
+        );
+      }
+      if (sample.lipMotion > 65 && sample.sampleCount % 10 === 0) {
+        setLiveEvents((prev) =>
+          [
+            {
+              time: `${t}s`,
+              message: `Lip motion surge (${sample.lipMotion}%) · Lie odds ${liveLie}%`,
+            },
+            ...prev,
+          ].slice(0, 10),
+        );
+      }
+    }, 120);
+
+    return () => {
+      if (playSampleRef.current) clearInterval(playSampleRef.current);
+    };
+  }, [isPlaying]);
 
   const startCamera = async (mode = facingMode) => {
     try {
@@ -67,10 +170,13 @@ export default function VideoScannerPanel({ frames, onFramesChange, onAudioBlobC
     try {
       const url = URL.createObjectURL(file);
       setVideoPreviewUrl(url);
+      setTraceHistory([]);
+      setLiveEvents([{ time: "0.0s", message: "Video loaded — press Play for live lip HUD & infographics" }]);
+      analyzerRef.current = createBiometricFrameAnalyzer();
       const { frames: extracted } = await extractKeyFramesFromVideo(file, 5);
       onFramesChange(extracted);
       onAudioBlobChange(file);
-      toast.success(`Extracted ${extracted.length} chronological frames for lip & micro-expression scan`);
+      toast.success(`Extracted ${extracted.length} frames. Press Play to watch live animated lip-tracking!`);
     } catch {
       toast.error("Could not extract frames from this video. Try MP4 or WebM.");
     } finally {
@@ -130,6 +236,57 @@ export default function VideoScannerPanel({ frames, onFramesChange, onAudioBlobC
     toast.success(`Captured custom frame at ${ts}s`);
   };
 
+  const handleCalibrateCurrentFrame = async () => {
+    if (!playbackVideoRef.current || aiCalibrating) return;
+    setAiCalibrating(true);
+    try {
+      const ts = Number((playbackVideoRef.current.currentTime || 0).toFixed(1));
+      const captured = await captureVideoFrameAsFile(playbackVideoRef.current, 640, 0.8, "vid-pulse");
+      const uploaded = await base44.integrations.Core.UploadPublicFile({ file: captured.file });
+      if (!uploaded?.file_url) return;
+      const ai = await runLivePulse({
+        data: {
+          frame_url: uploaded.file_url,
+          subject_claim: subjectClaim || "",
+          lip_motion_avg: liveMetrics.lipMotion,
+        },
+      });
+      aiBaseRef.current = { lie: ai.lie_probability, certainty: ai.certainty_score };
+      setLiveMetrics((prev) => ({
+        ...prev,
+        lieProbability: ai.lie_probability,
+        certaintyScore: ai.certainty_score,
+        situationLabel: ai.situation_label,
+        lipCue: ai.lip_cue,
+        liveNote: ai.live_note,
+      }));
+      setLiveEvents((prev) =>
+        [
+          {
+            time: `${ts}s`,
+            message: `AI Calibrated: ${ai.situation_label} (${ai.lie_probability}% lie · ${ai.certainty_score}% certainty)`,
+          },
+          ...prev,
+        ].slice(0, 10),
+      );
+      toast.success(`AI calibrated frame at ${ts}s`);
+    } catch {
+      toast.error("Could not calibrate frame.");
+    } finally {
+      setAiCalibrating(false);
+    }
+  };
+
+  const togglePlay = () => {
+    const vid = playbackVideoRef.current;
+    if (!vid) return;
+    if (vid.paused) {
+      vid.play().catch(() => {});
+    } else {
+      vid.pause();
+    }
+  };
+
   const handleFilePick = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -153,25 +310,27 @@ export default function VideoScannerPanel({ frames, onFramesChange, onAudioBlobC
             <Video className="h-7 w-7" />
           </div>
           <div className="space-y-1">
-            <h3 className="font-heading text-base font-semibold">Frame-by-Frame Video & Lip Scanner</h3>
+            <h3 className="font-heading text-base font-semibold">
+              Video Playback with Live Lip Animation & Frame-by-Frame Scan
+            </h3>
             <p className="mx-auto max-w-md text-xs text-muted-foreground">
-              Record up to 15s live with camera + mic or upload a clip. We extract chronological frames to analyze
-              lip tension, micro-expressions, and speech alignment.
+              Upload any video clip or record up to 15s. Watch it play with live animated lip-tracking HUD,
+              real-time Truth vs. Lie odds, and extract frames for a full forensic dossier.
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-3">
-            <Button type="button" onClick={() => startCamera()} disabled={disabled || extracting}>
-              <Camera className="mr-2 h-4 w-4" />
-              Open Live Camera
+            <Button type="button" onClick={() => fileInputRef.current?.click()} disabled={disabled || extracting}>
+              <Upload className="mr-2 h-4 w-4" />
+              Upload Video Clip
             </Button>
             <Button
               type="button"
               variant="secondary"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => startCamera()}
               disabled={disabled || extracting}
             >
-              <Upload className="mr-2 h-4 w-4" />
-              Upload Video Clip
+              <Camera className="mr-2 h-4 w-4" />
+              Record 15s Clip
             </Button>
           </div>
         </div>
@@ -179,25 +338,16 @@ export default function VideoScannerPanel({ frames, onFramesChange, onAudioBlobC
 
       {cameraActive && (
         <div className="relative overflow-hidden rounded-2xl border border-primary/40 bg-black">
-          <video
-            ref={liveVideoRef}
-            muted
-            playsInline
-            className="aspect-video w-full object-cover"
+          <video ref={liveVideoRef} muted playsInline className="aspect-video w-full object-cover" />
+          <LiveBiometricHud
+            active
+            isLiveCamera
+            lieProbability={35}
+            certaintyScore={72}
+            lipMotion={isRecording ? 48 : 16}
+            situationLabel={isRecording ? `REC 00:${String(elapsed).padStart(2, "0")}` : "READY TO RECORD"}
+            lipCue="Keep lips inside the center reticle while speaking."
           />
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="h-44 w-36 sm:h-52 sm:w-44 rounded-[45%] border-2 border-dashed border-primary/70 relative">
-              <div className="absolute bottom-6 left-1/2 -translate-x-1/2 h-8 w-20 rounded-md border border-caution/90 bg-caution/10 flex items-center justify-center">
-                <span className="font-mono text-[9px] uppercase text-caution">LIP ZONE</span>
-              </div>
-            </div>
-          </div>
-          {isRecording && (
-            <div className="absolute left-3 top-3 flex items-center gap-2 rounded-full bg-deception px-3 py-1 font-mono text-xs font-semibold text-destructive-foreground">
-              <span className="h-2 w-2 rounded-full bg-destructive-foreground animate-pulse" />
-              REC 00:{String(elapsed).padStart(2, "0")} / 00:15
-            </div>
-          )}
           <div className="flex flex-wrap items-center justify-between gap-2 bg-card/95 p-3 border-t border-border">
             <Button type="button" variant="ghost" size="sm" onClick={toggleFacing} disabled={isRecording}>
               <RefreshCw className="mr-1.5 h-4 w-4" />
@@ -224,36 +374,86 @@ export default function VideoScannerPanel({ frames, onFramesChange, onAudioBlobC
       )}
 
       {videoPreviewUrl && !cameraActive && (
-        <div className="space-y-3 rounded-2xl border border-border bg-background/70 p-4">
-          <div className="overflow-hidden rounded-xl border border-border bg-black">
-            <video
-              ref={playbackVideoRef}
-              src={videoPreviewUrl}
-              controls
-              playsInline
-              className="max-h-72 w-full object-contain"
-            />
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={handleCaptureScrubbedFrame}
-              disabled={disabled || frames.length >= 6}
-            >
-              <Plus className="mr-1.5 h-4 w-4" />
-              Capture Frame at Current Time
-            </Button>
-            <div className="flex items-center gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}>
-                Replace Clip
-              </Button>
-              <Button type="button" variant="ghost" size="sm" onClick={() => startCamera()}>
-                Record New
-              </Button>
+        <div className="space-y-4">
+          <div className="space-y-3 rounded-2xl border border-primary/35 bg-background/80 p-3 sm:p-4">
+            <div className="relative overflow-hidden rounded-xl border border-border bg-black">
+              <video
+                ref={playbackVideoRef}
+                src={videoPreviewUrl}
+                controls
+                playsInline
+                onPlay={() => setIsPlaying(true)}
+                onPause={() => setIsPlaying(false)}
+                onEnded={() => setIsPlaying(false)}
+                className="aspect-video max-h-[420px] w-full object-contain"
+              />
+              {showHud && (
+                <LiveBiometricHud
+                  active={isPlaying}
+                  isLiveCamera={false}
+                  lieProbability={liveMetrics.lieProbability}
+                  certaintyScore={liveMetrics.certaintyScore}
+                  lipMotion={liveMetrics.lipMotion}
+                  ocularMotion={liveMetrics.ocularMotion}
+                  lipAsymmetry={liveMetrics.lipAsymmetry}
+                  situationLabel={liveMetrics.situationLabel}
+                  lipCue={liveMetrics.lipCue}
+                  aiPulsing={aiCalibrating}
+                />
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" size="sm" onClick={togglePlay}>
+                  {isPlaying ? <Pause className="mr-1.5 h-4 w-4" /> : <Play className="mr-1.5 h-4 w-4" />}
+                  {isPlaying ? "Pause" : "Play with Live HUD"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleCalibrateCurrentFrame}
+                  disabled={aiCalibrating}
+                >
+                  <Sparkles className="mr-1.5 h-3.5 w-3.5 text-primary" />
+                  {aiCalibrating ? "AI Scanning..." : "AI Scan This Frame"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleCaptureScrubbedFrame}
+                  disabled={disabled || frames.length >= 6}
+                >
+                  <Plus className="mr-1.5 h-3.5 w-3.5" />
+                  Lock Frame
+                </Button>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="ghost" size="sm" onClick={() => setShowHud((s) => !s)}>
+                  <Eye className="mr-1.5 h-3.5 w-3.5" />
+                  {showHud ? "Hide HUD" : "Show HUD"}
+                </Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}>
+                  Replace Clip
+                </Button>
+              </div>
             </div>
           </div>
+
+          <LiveInfographicsPanel
+            lieProbability={liveMetrics.lieProbability}
+            certaintyScore={liveMetrics.certaintyScore}
+            lipMotion={liveMetrics.lipMotion}
+            ocularMotion={liveMetrics.ocularMotion}
+            lipAsymmetry={liveMetrics.lipAsymmetry}
+            microTension={liveMetrics.microTension}
+            lipCue={liveMetrics.lipCue}
+            liveNote={liveMetrics.liveNote}
+            history={traceHistory}
+            events={liveEvents}
+          />
         </div>
       )}
 
@@ -268,15 +468,12 @@ export default function VideoScannerPanel({ frames, onFramesChange, onAudioBlobC
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 font-mono text-xs uppercase text-muted-foreground">
               <Film className="h-3.5 w-3.5 text-primary" />
-              Captured Filmstrip ({frames.length}/6 frames)
+              Captured Filmstrip for Deep Dossier ({frames.length}/6 frames)
             </span>
           </div>
           <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
             {frames.map((frame) => (
-              <div
-                key={frame.id}
-                className="group relative overflow-hidden rounded-lg border border-border bg-card"
-              >
+              <div key={frame.id} className="group relative overflow-hidden rounded-lg border border-border bg-card">
                 <img
                   src={frame.previewUrl}
                   alt={`Frame at ${frame.timestamp_sec}s`}
