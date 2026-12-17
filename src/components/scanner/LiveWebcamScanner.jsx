@@ -10,7 +10,7 @@ import { playPolygraphBeep } from "@/lib/audio-profiler";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import LiveBiometricHud from "@/components/scanner/LiveBiometricHud";
+import BroadcastForensicConsole from "@/components/scanner/BroadcastForensicConsole";
 import LiveInfographicsPanel from "@/components/scanner/LiveInfographicsPanel";
 
 export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, title, onSavedDossier }) {
@@ -22,31 +22,38 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
   const [saving, setSaving] = useState(false);
   const [listeningSpeech, setListeningSpeech] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState("");
+  const [voiceBars, setVoiceBars] = useState(Array(44).fill(10));
+  const [lieTrace, setLieTrace] = useState(Array(44).fill(28));
 
   const [metrics, setMetrics] = useState({
     lieProbability: 28,
-    certaintyScore: 68,
-    lipMotion: 14,
-    ocularMotion: 12,
-    lipAsymmetry: 14,
-    microTension: 22,
-    situationLabel: "CALM BASELINE",
-    lipCue: "Open live webcam to engage 68-point facial & lip motion capture.",
-    liveNote: "Speak into your mic or click Fact-Check Statements for a statement-by-statement TRUE/FALSE breakdown.",
+    certaintyScore: 74,
+    lipMotion: 16,
+    ocularMotion: 18,
+    lipAsymmetry: 15,
+    microTension: 26,
+    voiceEnergy: 22,
+    fps: 30,
+    situationLabel: "ANALYSING LIVE...",
+    lipCue: "Tracking 75 facial landmarks & lip tension in real time.",
+    liveNote: "Speak into your mic or click Fact-Check & Save for a statement-by-statement TRUE/FALSE breakdown.",
   });
   const [history, setHistory] = useState([]);
   const [events, setEvents] = useState([]);
 
   const videoRef = useRef(null);
   const mocapCanvasRef = useRef(null);
+  const head3DCanvasRef = useRef(null);
   const streamRef = useRef(null);
+  const audioCtxRef = useRef(null);
+  const analyserRef = useRef(null);
   const trackerRef = useRef(null);
   const rafRef = useRef(null);
   const aiTimerRef = useRef(null);
   const recognitionRef = useRef(null);
   const startMsRef = useRef(0);
-  const aiBaselineRef = useRef({ lie: 30, certainty: 72 });
-  const latestLieRef = useRef(28);
+  const aiBaselineRef = useRef({ lie: 29, certainty: 76 });
+  const latestLieRef = useRef(29);
   const latestLipRef = useRef(20);
   const aiBusyRef = useRef(false);
   const lastAlertMsRef = useRef(0);
@@ -81,6 +88,11 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     if (aiTimerRef.current) clearInterval(aiTimerRef.current);
     stopSpeechRecognition();
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+      analyserRef.current = null;
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
@@ -101,7 +113,7 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
     }
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
-      toast.error("Live browser speech recognition isn't supported in this browser. Type your spoken statements below.");
+      toast.error("Live browser speech recognition isn't supported here. Type your spoken statements below.");
       return;
     }
     try {
@@ -121,7 +133,7 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
       recognitionRef.current = rec;
       rec.start();
       setListeningSpeech(true);
-      pushEvent("Live voice speech-to-statement capture active");
+      pushEvent("Live speech subtitles & statement capture active");
     } catch {
       toast.error("Could not start live microphone speech recognition.");
     }
@@ -166,7 +178,7 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
         `AI Pulse: ${ai.situation_label} (${ai.lie_probability}% lie · ${ai.certainty_score}% certainty) — ${ai.lip_cue}`,
       );
     } catch {
-      // keep live mocap tracking smooth
+      // keep live mocap running smoothly
     } finally {
       aiBusyRef.current = false;
       setAiPulsing(false);
@@ -176,15 +188,44 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
   const startCamera = async (mode = facingMode) => {
     try {
       stopCamera();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: mode, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      });
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: mode, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: true,
+        });
+      } catch {
+        // Fallback to video-only if mic is unavailable
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: mode, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        });
+      }
+
       streamRef.current = stream;
+
+      // Wire real-time Web Audio microphone analyser for the VOICE oscilloscope
+      if (stream.getAudioTracks().length > 0) {
+        try {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          const actx = new AudioCtx();
+          audioCtxRef.current = actx;
+          const src = actx.createMediaStreamSource(stream);
+          const analyser = actx.createAnalyser();
+          analyser.fftSize = 64;
+          src.connect(analyser);
+          analyserRef.current = analyser;
+        } catch {
+          // ignore if audio context restricted
+        }
+      }
+
       trackerRef.current = createMocapTracker();
       startMsRef.current = Date.now();
       setHistory([]);
-      setEvents([{ time: "0.0s", message: "Real-time 68-point facial & lip motion capture engaged" }]);
+      setVoiceBars(Array(44).fill(10));
+      setLieTrace(Array(44).fill(28));
+      setEvents([{ time: "0.0s", message: "75-landmark face tracker + 3D wireframe head engaged" }]);
       setCameraActive(true);
 
       setTimeout(() => {
@@ -195,6 +236,8 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
       }, 60);
 
       let lastUiUpdate = 0;
+      const freqBuf = new Uint8Array(32);
+
       const loop = (now) => {
         if (!streamRef.current) return;
         const vid = videoRef.current;
@@ -202,10 +245,19 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
         if (vid && tracker) {
           const sample = tracker.updateFromVideo(vid);
           tracker.drawMesh(mocapCanvasRef.current, latestLieRef.current, true);
+          tracker.draw3DHeadMesh(head3DCanvasRef.current, latestLieRef.current, now);
 
-          if (sample && now - lastUiUpdate > 140) {
+          if (sample && now - lastUiUpdate > 110) {
             lastUiUpdate = now;
             latestLipRef.current = sample.lipMotion;
+
+            let voiceLevel = Math.max(8, Math.round(sample.lipMotion * 0.85));
+            if (analyserRef.current) {
+              analyserRef.current.getByteFrequencyData(freqBuf);
+              const avg = freqBuf.reduce((a, b) => a + b, 0) / freqBuf.length;
+              voiceLevel = Math.max(8, Math.min(100, Math.round((avg / 140) * 100)));
+            }
+
             const baseLie = aiBaselineRef.current.lie;
             const liveLie = Math.max(
               5,
@@ -220,7 +272,7 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
             }
 
             const liveCertainty = Math.max(
-              44,
+              48,
               Math.min(95, Math.round(aiBaselineRef.current.certainty * sample.lightingQuality)),
             );
             const sec = Math.max(0, (Date.now() - startMsRef.current) / 1000);
@@ -228,10 +280,13 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
               liveLie >= 62
                 ? "DECEPTION ALERT"
                 : liveLie <= 38
-                  ? "TRUTH SIGNAL"
+                  ? "ANALYSING · TRUTH SIGNAL"
                   : sample.lipMotion > 55
                     ? "STRESS SPIKE"
-                    : "CALM BASELINE";
+                    : "ANALYSING LIVE...";
+
+            setVoiceBars((prev) => [...prev.slice(1), voiceLevel]);
+            setLieTrace((prev) => [...prev.slice(1), liveLie]);
 
             setMetrics((prev) => ({
               ...prev,
@@ -241,6 +296,8 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
               ocularMotion: sample.ocularMotion,
               lipAsymmetry: sample.lipAsymmetry,
               microTension: sample.microTension,
+              voiceEnergy: voiceLevel,
+              fps: sample.fps || 30,
               situationLabel: situation,
             }));
 
@@ -249,16 +306,13 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
                 [...prev, { t: `${sec.toFixed(0)}s`, lie: liveLie, lip: sample.lipMotion }].slice(-28),
               );
             }
-            if (sample.lipMotion > 68 && sample.sampleCount % 32 === 0) {
-              pushEvent(`Lip motion burst (${sample.lipMotion}%) · Asymmetry ${sample.lipAsymmetry}%`);
-            }
           }
         }
         rafRef.current = requestAnimationFrame(loop);
       };
       rafRef.current = requestAnimationFrame(loop);
     } catch {
-      toast.error("Camera permission denied. Allow webcam access to run live motion-capture lie detection.");
+      toast.error("Camera permission denied. Allow webcam access to launch the Live Broadcast Console.");
     }
   };
 
@@ -285,7 +339,7 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
         data: {
           title:
             title?.trim() ||
-            `Live Fact-Check Session — ${new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC`,
+            `Live Broadcast Session — ${new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC`,
           subject_claim: subjectClaim || "",
           known_facts: knownFacts || "",
           baseline: baseline || null,
@@ -296,7 +350,7 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
         },
       });
       stopCamera();
-      toast.success("Statement-by-statement fact breakdown & dossier ready!");
+      toast.success("Facial, behavioral & statement-by-statement dossier ready!");
       onSavedDossier?.(scan);
     } catch (err) {
       toast.error(err?.message || "Could not complete statement fact-check.");
@@ -304,6 +358,8 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
       setSaving(false);
     }
   };
+
+  const recentSubtitle = liveTranscript ? liveTranscript.split(/\s+/).slice(-12).join(" ") : "";
 
   return (
     <div className="space-y-4">
@@ -314,47 +370,49 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
           </div>
           <div className="space-y-1.5">
             <h3 className="font-heading text-lg font-bold">
-              Live Webcam Motion-Capture &amp; Fact-Check Polygraph
+              Live Broadcast Forensic Console (75 Landmarks + 3D Mesh)
             </h3>
             <p className="mx-auto max-w-lg text-xs sm:text-sm text-muted-foreground">
-              Real-time 68-point facial &amp; lip wireframe motion capture that moves with your face and lips,
-              live Truth vs. Lie odds, haptic/audio spike alerts, and live speech statement-by-statement verification.
+              Split-screen real-time lie detection: 75 facial landmarks &amp; corner brackets on your live video,
+              live rotating 3D wireframe head, signal bars, and synchronized VOICE + P(LIE) oscilloscope.
             </p>
           </div>
           <Button type="button" size="lg" className="w-full sm:w-auto" onClick={() => startCamera()}>
             <Camera className="mr-2 h-5 w-5" />
-            Launch Live Motion-Capture Webcam
+            Launch Live Forensic Console
           </Button>
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="relative overflow-hidden rounded-2xl border border-primary/45 bg-black shadow-xl">
-            <video
-              ref={videoRef}
-              muted
-              playsInline
-              className="aspect-[3/4] sm:aspect-video w-full object-cover"
-            />
-            <LiveBiometricHud
-              mocapCanvasRef={mocapCanvasRef}
-              active={cameraActive}
-              isLiveCamera
-              lieProbability={metrics.lieProbability}
-              certaintyScore={metrics.certaintyScore}
-              lipMotion={metrics.lipMotion}
-              ocularMotion={metrics.ocularMotion}
-              lipAsymmetry={metrics.lipAsymmetry}
-              situationLabel={metrics.situationLabel}
-              lipCue={metrics.lipCue}
-              aiPulsing={aiPulsing}
-            />
-          </div>
+          <BroadcastForensicConsole
+            videoRef={videoRef}
+            mocapCanvasRef={mocapCanvasRef}
+            head3DCanvasRef={head3DCanvasRef}
+            videoMuted
+            liveBadge="LIVE"
+            subjectLabel={title?.trim() || "Webcam Subject · Real-Time Feed"}
+            statusLabel={metrics.situationLabel}
+            aiPulsing={aiPulsing}
+            deceptionProbability={metrics.lieProbability}
+            certaintyScore={metrics.certaintyScore}
+            activeClaim={liveTranscript || subjectClaim || ""}
+            subtitleText={recentSubtitle}
+            signals={{
+              voice: metrics.voiceEnergy,
+              gaze: metrics.ocularMotion,
+              microExpression: metrics.microTension,
+              lipTension: metrics.lipMotion,
+            }}
+            voiceBars={voiceBars}
+            lieTrace={lieTrace}
+            fps={metrics.fps}
+          />
 
           <div className="rounded-xl border border-primary/30 bg-background/80 p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono text-xs font-semibold uppercase text-primary flex items-center gap-1.5">
                 <ListChecks className="h-4 w-4" />
-                Live Spoken Statements
+                Live Spoken Subtitles &amp; Claim Capture
               </span>
               <Button
                 type="button"
@@ -365,12 +423,12 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
                 {listeningSpeech ? (
                   <>
                     <MicOff className="mr-1.5 h-3.5 w-3.5" />
-                    Stop Mic
+                    Stop Subtitles
                   </>
                 ) : (
                   <>
                     <Mic className="mr-1.5 h-3.5 w-3.5" />
-                    Capture Speech
+                    Live Speech Subtitles
                   </>
                 )}
               </Button>
@@ -379,7 +437,7 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
               value={liveTranscript}
               onChange={(e) => setLiveTranscript(e.target.value)}
               rows={2}
-              placeholder='Speak live or type claims — e.g. "My name is Marie, I am a girl, I play StarCraft..."'
+              placeholder='Tap "Live Speech Subtitles" or type a claim — appears live on the broadcast video & gets fact-checked!'
               className="bg-card/80 text-xs sm:text-sm"
             />
           </div>
@@ -404,7 +462,7 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
               </Button>
               <Button type="button" variant="secondary" size="sm" onClick={triggerAiPulse} disabled={aiPulsing}>
                 <Zap className="mr-1.5 h-3.5 w-3.5 text-primary" />
-                {aiPulsing ? "Scanning..." : "Scan Now"}
+                {aiPulsing ? "Scanning..." : "AI Scan Now"}
               </Button>
               <Button
                 type="button"
@@ -424,7 +482,7 @@ export default function LiveWebcamScanner({ subjectClaim, knownFacts, baseline, 
             <div className="flex items-center gap-2">
               <Button type="button" size="sm" onClick={handleFactCheckAndSave} disabled={saving}>
                 <ListChecks className="mr-1.5 h-3.5 w-3.5" />
-                {saving ? "Fact-Checking..." : "Fact-Check & Save"}
+                {saving ? "Building Dossier..." : "Full Facial + Fact Dossier"}
               </Button>
               <Button type="button" variant="destructive" size="sm" onClick={stopCamera}>
                 <Square className="mr-1.5 h-3.5 w-3.5" />

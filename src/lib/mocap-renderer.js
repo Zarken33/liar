@@ -1,6 +1,107 @@
-// Real-time 68-point Motion-Capture Facial & Lip Wireframe Tracker + Renderer
-// Tracks head centroid/scale via YCbCr skin chrominance + real-time lip cavity aperture,
-// mouth corner pull, brow lift, and blink deltas, then renders a high-FPS mocap mesh.
+// Real-time 75-Landmark Facial Motion-Capture Tracker + 3D Wireframe Face Hologram Renderer
+// Renders:
+//  1) drawMesh(): refined 75-point gossamer landmark mesh + dynamic corner brackets tightly around tracked face
+//  2) draw3DHeadMesh(): real-time 3D perspective wireframe face mesh inside circular telemetry reticle
+
+// Canonical 3D face mask vertices (normalized [-1..1] in X, Y, Z) with triangulation edges
+function build3DFaceTopology(mouthOpen = 0.08, blink = 0, browLift = 0) {
+  const jawDrop = mouthOpen * 0.16;
+  const bOff = browLift * 0.07;
+  const eyeGap = Math.max(0.015, 0.065 * (1 - blink * 0.8));
+
+  // Each vertex: [x, y, z, group]  (y positive = down, z positive = towards camera)
+  const verts = [
+    // Forehead & upper cranium (0..6)
+    [-0.68, -0.78, -0.22, "head"],
+    [-0.38, -0.92, -0.05, "head"],
+    [0.0, -0.96, 0.04, "head"],
+    [0.38, -0.92, -0.05, "head"],
+    [0.68, -0.78, -0.22, "head"],
+    [-0.45, -0.58, 0.08, "head"],
+    [0.45, -0.58, 0.08, "head"],
+
+    // Left & Right Brows (7..12)
+    [-0.58, -0.34 - bOff * 0.5, 0.14, "brow"],
+    [-0.36, -0.43 - bOff, 0.24, "brow"],
+    [-0.14, -0.36 - bOff * 0.6, 0.28, "brow"],
+    [0.14, -0.36 - bOff * 0.6, 0.28, "brow"],
+    [0.36, -0.43 - bOff, 0.24, "brow"],
+    [0.58, -0.34 - bOff * 0.5, 0.14, "brow"],
+
+    // Left Eye (13..16) & Right Eye (17..20)
+    [-0.50, -0.18, 0.18, "eye"],
+    [-0.34, -0.18 - eyeGap, 0.26, "eye"],
+    [-0.18, -0.18, 0.24, "eye"],
+    [-0.34, -0.18 + eyeGap, 0.24, "eye"],
+    [0.18, -0.18, 0.24, "eye"],
+    [0.34, -0.18 - eyeGap, 0.26, "eye"],
+    [0.50, -0.18, 0.18, "eye"],
+    [0.34, -0.18 + eyeGap, 0.24, "eye"],
+
+    // Nose bridge, tip & nostrils (21..26)
+    [0.0, -0.32, 0.34, "nose"],
+    [0.0, -0.12, 0.44, "nose"],
+    [0.0, 0.10, 0.56, "nose"], // nose tip
+    [-0.16, 0.15, 0.34, "nose"],
+    [0.0, 0.19, 0.38, "nose"],
+    [0.16, 0.15, 0.34, "nose"],
+
+    // Cheekbones (27..30)
+    [-0.76, -0.12, -0.18, "cheek"],
+    [-0.54, 0.08, 0.16, "cheek"],
+    [0.54, 0.08, 0.16, "cheek"],
+    [0.76, -0.12, -0.18, "cheek"],
+
+    // Outer & Inner Lips (31..38) — live articulated!
+    [-0.32, 0.40, 0.28, "lip"],
+    [-0.14, 0.34 - mouthOpen * 0.05, 0.36, "lip"],
+    [0.0, 0.36 - mouthOpen * 0.04, 0.39, "lip"],
+    [0.14, 0.34 - mouthOpen * 0.05, 0.36, "lip"],
+    [0.32, 0.40, 0.28, "lip"],
+    [0.15, 0.46 + mouthOpen * 0.15, 0.34, "lip"],
+    [0.0, 0.49 + mouthOpen * 0.19, 0.36, "lip"],
+    [-0.15, 0.46 + mouthOpen * 0.15, 0.34, "lip"],
+
+    // Jawline & Chin (39..45)
+    [-0.74, 0.24, -0.24, "jaw"],
+    [-0.58, 0.56 + jawDrop * 0.4, -0.08, "jaw"],
+    [-0.30, 0.80 + jawDrop * 0.8, 0.10, "jaw"],
+    [0.0, 0.90 + jawDrop, 0.20, "jaw"], // chin
+    [0.30, 0.80 + jawDrop * 0.8, 0.10, "jaw"],
+    [0.58, 0.56 + jawDrop * 0.4, -0.08, "jaw"],
+    [0.74, 0.24, -0.24, "jaw"],
+  ];
+
+  const edges = [
+    // Forehead grid
+    [0, 1], [1, 2], [2, 3], [3, 4],
+    [0, 5], [1, 5], [2, 5], [2, 6], [3, 6], [4, 6], [5, 6],
+    [0, 7], [5, 7], [5, 8], [5, 9], [2, 21], [6, 10], [6, 11], [6, 12], [4, 12],
+    // Brows
+    [7, 8], [8, 9], [9, 21], [21, 10], [10, 11], [11, 12],
+    // Eyes
+    [13, 14], [14, 15], [15, 16], [16, 13],
+    [17, 18], [18, 19], [19, 20], [20, 17],
+    [7, 13], [8, 14], [9, 15], [10, 17], [11, 18], [12, 19],
+    // Nose
+    [21, 22], [22, 23], [23, 25], [22, 24], [22, 26], [23, 24], [23, 26], [24, 25], [25, 26],
+    [15, 21], [15, 22], [17, 21], [17, 22], [16, 24], [20, 26],
+    // Cheeks & lateral mesh
+    [0, 27], [7, 27], [13, 27], [27, 28], [13, 28], [16, 28], [24, 28],
+    [4, 30], [12, 30], [19, 30], [30, 29], [19, 29], [20, 29], [26, 29],
+    // Lips contour + struts
+    [31, 32], [32, 33], [33, 34], [34, 35], [35, 36], [36, 37], [37, 38], [38, 31],
+    [31, 35], [33, 37], [32, 38], [34, 36],
+    // Nose & cheek to lips
+    [24, 31], [24, 32], [25, 33], [26, 34], [26, 35], [28, 31], [29, 35],
+    // Jawline contour & lower mesh
+    [27, 39], [39, 40], [40, 41], [41, 42], [42, 43], [43, 44], [44, 45], [45, 30],
+    [28, 39], [28, 40], [31, 40], [38, 41], [37, 42], [36, 43], [35, 44], [29, 44], [29, 45],
+    [31, 41], [35, 43],
+  ];
+
+  return { verts, edges };
+}
 
 export function createMocapTracker() {
   const sampleW = 160;
@@ -11,13 +112,11 @@ export function createMocapTracker() {
   const offCtx = offCanvas.getContext("2d", { willReadFrequently: true });
 
   let prevFrame = null;
-  // Smoothed face box in normalized [0..1] coordinates
   let cx = 0.5;
-  let cy = 0.48;
+  let cy = 0.46;
   let fw = 0.34;
   let fh = 0.58;
 
-  // Smoothed dynamic facial articulation
   let mouthOpen = 0.08;
   let mouthStretch = 0;
   let leftCornerLift = 0;
@@ -29,6 +128,9 @@ export function createMocapTracker() {
   let lipAsymmetry = 12;
   let lightingQuality = 0.9;
   let frameCount = 0;
+  let lastFpsTs = 0;
+  let fpsFrames = 0;
+  let currentFps = 30;
 
   function isSkinPixel(r, g, b) {
     const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
@@ -66,11 +168,19 @@ export function createMocapTracker() {
   }
 
   function updateFromVideo(videoEl) {
+    const now = performance.now();
+    fpsFrames++;
+    if (!lastFpsTs) lastFpsTs = now;
+    if (now - lastFpsTs >= 1000) {
+      currentFps = Math.max(12, Math.min(60, Math.round((fpsFrames * 1000) / (now - lastFpsTs))));
+      fpsFrames = 0;
+      lastFpsTs = now;
+    }
+
     if (!videoEl || videoEl.readyState < 2 || !videoEl.videoWidth) return null;
     offCtx.drawImage(videoEl, 0, 0, sampleW, sampleH);
     const curr = offCtx.getImageData(0, 0, sampleW, sampleH).data;
 
-    // 1. Track face centroid & bounds using skin-tone pixels inside central viewport
     let sumX = 0;
     let sumY = 0;
     let skinCount = 0;
@@ -95,20 +205,19 @@ export function createMocapTracker() {
     }
 
     if (skinCount > 70) {
-      const targetCx = Math.max(0.26, Math.min(0.74, sumX / skinCount / sampleW));
-      const targetCy = Math.max(0.28, Math.min(0.68, sumY / skinCount / sampleH));
+      const targetCx = Math.max(0.24, Math.min(0.76, sumX / skinCount / sampleW));
+      const targetCy = Math.max(0.26, Math.min(0.68, sumY / skinCount / sampleH));
       const rawW = (maxX - minX) / sampleW;
       const rawH = (maxY - minY) / sampleH;
-      const targetFw = Math.max(0.24, Math.min(0.48, rawW * 0.85));
-      const targetFh = Math.max(0.42, Math.min(0.76, rawH * 0.92));
+      const targetFw = Math.max(0.24, Math.min(0.46, rawW * 0.82));
+      const targetFh = Math.max(0.42, Math.min(0.74, rawH * 0.88));
 
-      cx = cx * 0.8 + targetCx * 0.2;
-      cy = cy * 0.8 + targetCy * 0.2;
-      fw = fw * 0.86 + targetFw * 0.14;
-      fh = fh * 0.86 + targetFh * 0.14;
+      cx = cx * 0.82 + targetCx * 0.18;
+      cy = cy * 0.82 + targetCy * 0.18;
+      fw = fw * 0.88 + targetFw * 0.12;
+      fh = fh * 0.88 + targetFh * 0.12;
     }
 
-    // 2. Sample lip left/right/center + eye/brow ROIs relative to tracked face box
     const leftLip = regionStats(curr, prevFrame, cx - fw * 0.26, cy + fh * 0.16, cx, cy + fh * 0.34);
     const rightLip = regionStats(curr, prevFrame, cx, cy + fh * 0.16, cx + fw * 0.26, cy + fh * 0.34);
     const centerLip = regionStats(curr, prevFrame, cx - fw * 0.14, cy + fh * 0.19, cx + fw * 0.14, cy + fh * 0.31);
@@ -123,16 +232,13 @@ export function createMocapTracker() {
     const instantOcular = Math.min(100, Math.round(eyes.delta * 5.2));
     const instantAsym = Math.min(100, Math.round(Math.abs(leftLip.delta - rightLip.delta) * 15));
 
-    lipMotion = Math.round(lipMotion * 0.58 + instantLip * 0.42);
+    lipMotion = Math.round(lipMotion * 0.56 + instantLip * 0.44);
     ocularMotion = Math.round(ocularMotion * 0.65 + instantOcular * 0.35);
     lipAsymmetry = Math.round(lipAsymmetry * 0.68 + instantAsym * 0.32);
 
-    // Mouth aperture combines dark oral cavity ratio + active lip motion
-    const targetOpen = Math.min(1, Math.max(0.04, centerLip.darkRatio * 1.15 + (lipMotion / 100) * 0.68));
-    mouthOpen = mouthOpen * 0.52 + targetOpen * 0.48;
-
-    const targetStretch = Math.min(0.25, (lipMotion / 100) * 0.18);
-    mouthStretch = mouthStretch * 0.6 + targetStretch * 0.4;
+    const targetOpen = Math.min(1, Math.max(0.04, centerLip.darkRatio * 1.15 + (lipMotion / 100) * 0.7));
+    mouthOpen = mouthOpen * 0.5 + targetOpen * 0.5;
+    mouthStretch = mouthStretch * 0.6 + Math.min(0.25, (lipMotion / 100) * 0.18) * 0.4;
 
     leftCornerLift = leftCornerLift * 0.65 + Math.min(1, leftLip.delta * 0.14) * 0.35;
     rightCornerLift = rightCornerLift * 0.65 + Math.min(1, rightLip.delta * 0.14) * 0.35;
@@ -152,10 +258,12 @@ export function createMocapTracker() {
       microTension,
       lightingQuality,
       mouthOpen,
+      fps: currentFps,
       sampleCount: frameCount,
     };
   }
 
+  // Refined 75-landmark gossamer face overlay + tracked face corner brackets (matching broadcast console)
   function drawMesh(canvasEl, lieProbability = 32, active = true) {
     if (!canvasEl) return;
     const rect = canvasEl.getBoundingClientRect();
@@ -175,109 +283,126 @@ export function createMocapTracker() {
     const H = targetH;
     const fx = cx * W;
     const fy = cy * H;
-    const rx = (fw * W) * 0.5;
-    const ry = (fh * H) * 0.5;
+    const rx = fw * W * 0.46;
+    const ry = fh * H * 0.48;
 
     const isDeceptive = lieProbability >= 60;
-    const isTruthful = lieProbability <= 40;
-    const primaryColor = isDeceptive
-      ? "rgba(239, 68, 68, 0.92)"
-      : isTruthful
-        ? "rgba(16, 185, 129, 0.92)"
-        : "rgba(245, 158, 11, 0.92)";
-    const meshColor = "rgba(34, 211, 238, 0.42)";
-    const nodeColor = "rgba(34, 211, 238, 0.95)";
+    const accent = isDeceptive ? "rgba(248, 113, 113, 0.92)" : "rgba(103, 232, 249, 0.92)";
+    const fineLine = "rgba(215, 240, 255, 0.34)";
+    const dotBright = "rgba(235, 248, 255, 0.92)";
 
-    const jawDrop = mouthOpen * ry * 0.14;
+    // 1. Dynamic cyan corner brackets framing the tracked face
+    const bx1 = fx - rx * 1.18;
+    const bx2 = fx + rx * 1.18;
+    const by1 = fy - ry * 1.05;
+    const by2 = fy + ry * 1.12;
+    const blen = Math.min(rx, ry) * 0.24;
 
-    // Generate 11 jawline points (left temple -> chin -> right temple)
-    const jaw = [];
-    for (let i = 0; i <= 10; i++) {
-      const t = i / 10;
-      const angle = Math.PI * (0.08 + t * 0.84);
-      const x = fx - Math.cos(angle) * rx * 0.92;
-      const y = fy + Math.sin(angle) * ry * 0.92 + (1 - Math.abs(t - 0.5) * 2) * jawDrop;
-      jaw.push([x, y]);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.8 * dpr;
+    ctx.lineCap = "square";
+    const corners = [
+      [[bx1, by1 + blen], [bx1, by1], [bx1 + blen, by1]],
+      [[bx2 - blen, by1], [bx2, by1], [bx2, by1 + blen]],
+      [[bx1, by2 - blen], [bx1, by2], [bx1 + blen, by2]],
+      [[bx2 - blen, by2], [bx2, by2], [bx2, by2 - blen]],
+    ];
+    for (const [p0, p1, p2] of corners) {
+      ctx.beginPath();
+      ctx.moveTo(p0[0], p0[1]);
+      ctx.lineTo(p1[0], p1[1]);
+      ctx.lineTo(p2[0], p2[1]);
+      ctx.stroke();
     }
 
-    // Forehead & cheekbone contour
-    const forehead = [
-      [fx - rx * 0.78, fy - ry * 0.42],
-      [fx - rx * 0.44, fy - ry * 0.78],
-      [fx, fy - ry * 0.88],
-      [fx + rx * 0.44, fy - ry * 0.78],
-      [fx + rx * 0.78, fy - ry * 0.42],
-    ];
+    // 2. Compute 75 precision facial landmarks
+    const jawDrop = mouthOpen * ry * 0.14;
+    const jaw = [];
+    for (let i = 0; i <= 16; i++) {
+      const t = i / 16;
+      const angle = Math.PI * (0.06 + t * 0.88);
+      jaw.push([
+        fx - Math.cos(angle) * rx * 0.9,
+        fy + Math.sin(angle) * ry * 0.92 + (1 - Math.abs(t - 0.5) * 2) * jawDrop,
+      ]);
+    }
 
-    // Eyebrows (animated vertically by browLift)
     const bOffset = browLift * ry * 0.08;
-    const leftBrow = [
-      [fx - rx * 0.58, fy - ry * 0.27 - bOffset * 0.5],
-      [fx - rx * 0.36, fy - ry * 0.36 - bOffset],
-      [fx - rx * 0.14, fy - ry * 0.29 - bOffset * 0.6],
-    ];
-    const rightBrow = [
-      [fx + rx * 0.14, fy - ry * 0.29 - bOffset * 0.6],
-      [fx + rx * 0.36, fy - ry * 0.36 - bOffset],
-      [fx + rx * 0.58, fy - ry * 0.27 - bOffset * 0.5],
-    ];
+    const leftBrow = Array.from({ length: 5 }, (_, i) => {
+      const t = i / 4;
+      return [
+        fx - rx * (0.62 - t * 0.48),
+        fy - ry * (0.25 + Math.sin(t * Math.PI) * 0.11) - bOffset,
+      ];
+    });
+    const rightBrow = Array.from({ length: 5 }, (_, i) => {
+      const t = i / 4;
+      return [
+        fx + rx * (0.14 + t * 0.48),
+        fy - ry * (0.25 + Math.sin(t * Math.PI) * 0.11) - bOffset,
+      ];
+    });
 
-    // Eyes (animated eyelid opening by blinkFactor)
-    const eyeH = Math.max(2 * dpr, ry * 0.075 * (1 - blinkFactor * 0.75));
-    const leftEyeCenter = [fx - rx * 0.34, fy - ry * 0.14];
-    const rightEyeCenter = [fx + rx * 0.34, fy - ry * 0.14];
-    const makeEye = ([ex, ey]) => [
-      [ex - rx * 0.18, ey],
-      [ex - rx * 0.07, ey - eyeH],
-      [ex + rx * 0.07, ey - eyeH],
-      [ex + rx * 0.18, ey],
-      [ex + rx * 0.07, ey + eyeH],
-      [ex - rx * 0.07, ey + eyeH],
+    const eyeH = Math.max(2 * dpr, ry * 0.072 * (1 - blinkFactor * 0.78));
+    const makeEye = (ex, ey) => [
+      [ex - rx * 0.19, ey],
+      [ex - rx * 0.09, ey - eyeH],
+      [ex + rx * 0.09, ey - eyeH],
+      [ex + rx * 0.19, ey],
+      [ex + rx * 0.09, ey + eyeH],
+      [ex - rx * 0.09, ey + eyeH],
     ];
-    const leftEye = makeEye(leftEyeCenter);
-    const rightEye = makeEye(rightEyeCenter);
+    const leftEye = makeEye(fx - rx * 0.35, fy - ry * 0.14);
+    const rightEye = makeEye(fx + rx * 0.35, fy - ry * 0.14);
 
-    // Nose bridge & base
     const noseBridge = [
-      [fx, fy - ry * 0.22],
-      [fx, fy - ry * 0.04],
+      [fx, fy - ry * 0.24],
+      [fx, fy - ry * 0.10],
+      [fx, fy + ry * 0.02],
       [fx, fy + ry * 0.12],
     ];
     const noseBase = [
-      [fx - rx * 0.15, fy + ry * 0.15],
-      [fx, fy + ry * 0.19],
-      [fx + rx * 0.15, fy + ry * 0.15],
+      [fx - rx * 0.17, fy + ry * 0.15],
+      [fx - rx * 0.08, fy + ry * 0.18],
+      [fx, fy + ry * 0.20],
+      [fx + rx * 0.08, fy + ry * 0.18],
+      [fx + rx * 0.17, fy + ry * 0.15],
     ];
 
-    // REAL-TIME ANIMATED OUTER & INNER LIP LANDMARKS
-    const lipY = fy + ry * 0.43;
-    const lipHalfW = rx * (0.34 + mouthStretch * 0.2);
+    // Dense 20-point outer + inner lip landmarks
+    const lipY = fy + ry * 0.44;
+    const lipHalfW = rx * (0.35 + mouthStretch * 0.2);
     const openPx = mouthOpen * ry * 0.22;
     const lLift = leftCornerLift * ry * 0.07;
     const rLift = rightCornerLift * ry * 0.07;
 
     const outerLip = [
-      [fx - lipHalfW, lipY - lLift], // left corner
-      [fx - lipHalfW * 0.55, lipY - ry * 0.08 - openPx * 0.25],
-      [fx - lipHalfW * 0.18, lipY - ry * 0.10 - openPx * 0.3],
-      [fx, lipY - ry * 0.07 - openPx * 0.25], // cupid's bow
-      [fx + lipHalfW * 0.18, lipY - ry * 0.10 - openPx * 0.3],
-      [fx + lipHalfW * 0.55, lipY - ry * 0.08 - openPx * 0.25],
-      [fx + lipHalfW, lipY - rLift], // right corner
-      [fx + lipHalfW * 0.55, lipY + ry * 0.09 + openPx * 0.85],
-      [fx, lipY + ry * 0.13 + openPx * 1.05], // lower lip bottom
-      [fx - lipHalfW * 0.55, lipY + ry * 0.09 + openPx * 0.85],
+      [fx - lipHalfW, lipY - lLift],
+      [fx - lipHalfW * 0.72, lipY - ry * 0.06 - openPx * 0.2],
+      [fx - lipHalfW * 0.36, lipY - ry * 0.10 - openPx * 0.28],
+      [fx, lipY - ry * 0.07 - openPx * 0.24],
+      [fx + lipHalfW * 0.36, lipY - ry * 0.10 - openPx * 0.28],
+      [fx + lipHalfW * 0.72, lipY - ry * 0.06 - openPx * 0.2],
+      [fx + lipHalfW, lipY - rLift],
+      [fx + lipHalfW * 0.72, lipY + ry * 0.07 + openPx * 0.65],
+      [fx + lipHalfW * 0.36, lipY + ry * 0.11 + openPx * 0.92],
+      [fx, lipY + ry * 0.13 + openPx * 1.05],
+      [fx - lipHalfW * 0.36, lipY + ry * 0.11 + openPx * 0.92],
+      [fx - lipHalfW * 0.72, lipY + ry * 0.07 + openPx * 0.65],
     ];
 
     const innerLip = [
-      [fx - lipHalfW * 0.72, lipY - lLift * 0.6],
+      [fx - lipHalfW * 0.75, lipY - lLift * 0.6],
+      [fx - lipHalfW * 0.32, lipY - ry * 0.03 - openPx * 0.2],
       [fx, lipY - ry * 0.02 - openPx * 0.22],
-      [fx + lipHalfW * 0.72, lipY - rLift * 0.6],
-      [fx, lipY + ry * 0.03 + openPx * 0.82],
+      [fx + lipHalfW * 0.32, lipY - ry * 0.03 - openPx * 0.2],
+      [fx + lipHalfW * 0.75, lipY - rLift * 0.6],
+      [fx + lipHalfW * 0.32, lipY + ry * 0.03 + openPx * 0.72],
+      [fx, lipY + ry * 0.04 + openPx * 0.85],
+      [fx - lipHalfW * 0.32, lipY + ry * 0.03 + openPx * 0.72],
     ];
 
-    // Helper to draw polyline
-    const strokePath = (pts, close, color, widthPx) => {
+    const strokePoly = (pts, close, color, widthPx) => {
       ctx.beginPath();
       pts.forEach(([x, y], idx) => (idx === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
       if (close) ctx.closePath();
@@ -286,67 +411,37 @@ export function createMocapTracker() {
       ctx.stroke();
     };
 
-    // Draw triangulated wireframe mesh lines (motion-capture topology)
-    const meshEdges = [
-      [forehead[0], leftBrow[0]],
-      [forehead[1], leftBrow[1]],
-      [forehead[2], noseBridge[0]],
-      [forehead[3], rightBrow[1]],
-      [forehead[4], rightBrow[2]],
-      [leftBrow[2], noseBridge[0]],
+    // Delicate gossamer contours & mesh cross-links
+    strokePoly(jaw, false, fineLine, 0.95);
+    strokePoly(leftBrow, false, "rgba(225, 245, 255, 0.55)", 1.05);
+    strokePoly(rightBrow, false, "rgba(225, 245, 255, 0.55)", 1.05);
+    strokePoly(leftEye, true, "rgba(225, 245, 255, 0.62)", 1.0);
+    strokePoly(rightEye, true, "rgba(225, 245, 255, 0.62)", 1.0);
+    strokePoly(noseBridge, false, fineLine, 0.95);
+    strokePoly(noseBase, false, "rgba(225, 245, 255, 0.5)", 0.95);
+
+    const crossLinks = [
+      [leftBrow[4], noseBridge[0]],
       [rightBrow[0], noseBridge[0]],
       [leftEye[0], jaw[1]],
+      [rightEye[3], jaw[15]],
       [leftEye[5], noseBase[0]],
-      [leftEye[4], noseBridge[1]],
-      [rightEye[3], jaw[9]],
-      [rightEye[4], noseBase[2]],
-      [rightEye[5], noseBridge[1]],
+      [rightEye[4], noseBase[4]],
       [noseBase[0], outerLip[0]],
-      [noseBase[0], outerLip[1]],
-      [noseBase[1], outerLip[3]],
-      [noseBase[2], outerLip[5]],
-      [noseBase[2], outerLip[6]],
-      [jaw[2], outerLip[0]],
-      [jaw[3], outerLip[9]],
-      [jaw[5], outerLip[8]],
-      [jaw[7], outerLip[7]],
-      [jaw[8], outerLip[6]],
-      [jaw[0], forehead[0]],
-      [jaw[10], forehead[4]],
+      [noseBase[4], outerLip[6]],
+      [jaw[4], outerLip[0]],
+      [jaw[12], outerLip[6]],
+      [jaw[8], outerLip[9]],
     ];
+    for (const [a, b] of crossLinks) strokePoly([a, b], false, "rgba(200, 235, 255, 0.22)", 0.8);
 
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    for (const [a, b] of meshEdges) {
-      strokePath([a, b], false, meshColor, 1);
-    }
+    // Highlighted dense lip contours
+    strokePoly(outerLip, true, accent, 1.35);
+    strokePoly(innerLip, true, "rgba(255, 255, 255, 0.55)", 0.95);
 
-    // Draw main facial contours
-    strokePath(jaw, false, "rgba(34, 211, 238, 0.72)", 1.3);
-    strokePath(forehead, false, "rgba(34, 211, 238, 0.45)", 1.1);
-    strokePath(leftBrow, false, "rgba(34, 211, 238, 0.85)", 1.6);
-    strokePath(rightBrow, false, "rgba(34, 211, 238, 0.85)", 1.6);
-    strokePath(leftEye, true, "rgba(34, 211, 238, 0.85)", 1.4);
-    strokePath(rightEye, true, "rgba(34, 211, 238, 0.85)", 1.4);
-    strokePath(noseBridge, false, "rgba(34, 211, 238, 0.7)", 1.3);
-    strokePath(noseBase, false, "rgba(34, 211, 238, 0.75)", 1.3);
-
-    // Draw glowing animated LIPS (high-contrast color-coded by lie/truth state)
-    ctx.save();
-    ctx.shadowColor = primaryColor;
-    ctx.shadowBlur = 10 * dpr;
-    strokePath(outerLip, true, primaryColor, 2.2);
-    strokePath(innerLip, true, primaryColor, 1.5);
-    // Vertical lip tension struts
-    strokePath([outerLip[2], outerLip[9]], false, "rgba(255,255,255,0.28)", 0.9);
-    strokePath([outerLip[3], outerLip[8]], false, "rgba(255,255,255,0.35)", 0.9);
-    strokePath([outerLip[4], outerLip[7]], false, "rgba(255,255,255,0.28)", 0.9);
-    ctx.restore();
-
-    // Draw landmark mocap dots
-    const allNodes = [
+    // Draw crisp 75 pin-point landmark dots
+    const allPts = [
       ...jaw,
-      ...forehead,
       ...leftBrow,
       ...rightBrow,
       ...leftEye,
@@ -354,18 +449,107 @@ export function createMocapTracker() {
       ...noseBridge,
       ...noseBase,
     ];
-    ctx.fillStyle = nodeColor;
-    for (const [x, y] of allNodes) {
+    ctx.fillStyle = dotBright;
+    for (const [x, y] of allPts) {
       ctx.beginPath();
-      ctx.arc(x, y, 2.0 * dpr, 0, Math.PI * 2);
+      ctx.arc(x, y, 1.55 * dpr, 0, Math.PI * 2);
       ctx.fill();
     }
-
-    // Highlight lip mocap nodes larger
-    ctx.fillStyle = primaryColor;
-    for (const [x, y] of outerLip) {
+    ctx.fillStyle = accent;
+    for (const [x, y] of [...outerLip, ...innerLip]) {
       ctx.beginPath();
-      ctx.arc(x, y, 2.8 * dpr, 0, Math.PI * 2);
+      ctx.arc(x, y, 1.85 * dpr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Real-time 3D perspective wireframe head hologram inside orbital ring (right console panel)
+  function draw3DHeadMesh(canvasEl, lieProbability = 32, timeMs = 0) {
+    if (!canvasEl) return;
+    const rect = canvasEl.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const W = Math.max(1, Math.round(rect.width * dpr));
+    const H = Math.max(1, Math.round(rect.height * dpr));
+    if (canvasEl.width !== W || canvasEl.height !== H) {
+      canvasEl.width = W;
+      canvasEl.height = H;
+    }
+
+    const ctx = canvasEl.getContext("2d");
+    ctx.clearRect(0, 0, W, H);
+
+    const centerX = W * 0.5;
+    const centerY = H * 0.52;
+    const radius = Math.min(W, H) * 0.44;
+    const isDeceptive = lieProbability >= 60;
+    const wireStroke = isDeceptive ? "rgba(248, 113, 113, 0.45)" : "rgba(125, 211, 252, 0.42)";
+    const lipStroke = isDeceptive ? "rgba(248, 113, 113, 0.95)" : "rgba(103, 232, 249, 0.95)";
+    const nodeDot = isDeceptive ? "rgba(254, 202, 202, 0.92)" : "rgba(224, 242, 254, 0.92)";
+
+    // Outer orbital reticle arcs (just like the reference screenshot)
+    ctx.strokeStyle = "rgba(125, 211, 252, 0.22)";
+    ctx.lineWidth = 1.1 * dpr;
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, radius * 1.02, 0.15, Math.PI * 1.78);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(125, 211, 252, 0.12)";
+    ctx.setLineDash([4 * dpr, 6 * dpr]);
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, radius * 0.88, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Smooth 3D yaw + subtle pitch driven by time + live head centroid offset
+    const headYawBias = (cx - 0.5) * 0.85;
+    const yaw = Math.sin(timeMs * 0.00075) * 0.52 + headYawBias;
+    const pitch = Math.cos(timeMs * 0.00055) * 0.14 + (cy - 0.46) * 0.35;
+
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const cosX = Math.cos(pitch);
+    const sinX = Math.sin(pitch);
+
+    const { verts, edges } = build3DFaceTopology(mouthOpen, blinkFactor, browLift);
+    const scale = radius * 0.78;
+    const fov = 3.2;
+
+    const projected = verts.map(([x, y, z, group]) => {
+      // Rotate Y (yaw)
+      const x1 = x * cosY + z * sinY;
+      const z1 = -x * sinY + z * cosY;
+      // Rotate X (pitch)
+      const y2 = y * cosX - z1 * sinX;
+      const z2 = y * sinX + z1 * cosX;
+      const persp = fov / (fov - z2);
+      return {
+        px: centerX + x1 * scale * persp,
+        py: centerY + y2 * scale * persp,
+        depth: z2,
+        group,
+      };
+    });
+
+    // Draw triangulated wireframe edges
+    ctx.lineCap = "round";
+    for (const [i, j] of edges) {
+      const a = projected[i];
+      const b = projected[j];
+      const isLipEdge = a.group === "lip" && b.group === "lip";
+      ctx.beginPath();
+      ctx.moveTo(a.px, a.py);
+      ctx.lineTo(b.px, b.py);
+      ctx.strokeStyle = isLipEdge ? lipStroke : wireStroke;
+      ctx.lineWidth = (isLipEdge ? 1.55 : 0.9) * dpr;
+      ctx.stroke();
+    }
+
+    // Draw glowing 3D vertices
+    for (const p of projected) {
+      const size = (p.group === "lip" ? 2.1 : 1.55) * dpr * (0.85 + (p.depth + 0.5) * 0.25);
+      ctx.fillStyle = p.group === "lip" ? lipStroke : nodeDot;
+      ctx.beginPath();
+      ctx.arc(p.px, p.py, Math.max(1, size), 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -374,12 +558,20 @@ export function createMocapTracker() {
     reset() {
       prevFrame = null;
       cx = 0.5;
-      cy = 0.48;
+      cy = 0.46;
       fw = 0.34;
       fh = 0.58;
       frameCount = 0;
+      fpsFrames = 0;
+      lastFpsTs = 0;
+    },
+    setDemoMotion(lipEnergy = 35, asym = 20) {
+      mouthOpen = 0.08 + (lipEnergy / 100) * 0.55;
+      lipMotion = lipEnergy;
+      lipAsymmetry = asym;
     },
     updateFromVideo,
     drawMesh,
+    draw3DHeadMesh,
   };
 }

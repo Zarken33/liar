@@ -40,15 +40,15 @@ export const Route = createFileRoute("/")({
 });
 
 const MODES = [
-  { id: "live", label: "Live Webcam", sub: "68-pt mocap + odds", icon: Radio },
-  { id: "url", label: "IG / YT Link", sub: "Live HUD + silent bulk", icon: Globe },
-  { id: "video", label: "Video & Lips", sub: "Upload + frame scan", icon: Video },
+  { id: "live", label: "Live Console", sub: "75-pt + 3D mesh", icon: Radio },
+  { id: "video", label: "Video & Lips", sub: "Broadcast HUD", icon: Video },
+  { id: "url", label: "IG / YT Link", sub: "Live + silent bulk", icon: Globe },
   { id: "voice", label: "Voice & Facts", sub: "Pitch + claims", icon: Mic },
   { id: "image", label: "Photo / Face", sub: "Micro-expression", icon: ImageIcon },
 ];
 
 function ScannerHomePage() {
-  const [modality, setModality] = useState("url");
+  const [modality, setModality] = useState("live");
   const [baseline, setBaseline] = useState(null);
   const [showContextFields, setShowContextFields] = useState(false);
   const [title, setTitle] = useState("");
