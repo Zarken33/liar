@@ -33,7 +33,6 @@ export default function LiveUrlStage({ meta, scan, analyzing, stageText, onOpenF
   const statements = scan?.statement_breakdown || [];
   const activeClaim = statements[activeClaimIdx] || null;
 
-  // Step through claims live on screen alongside the playing embed/video
   useEffect(() => {
     if (!scan || statements.length === 0 || !autoAdvance) return;
     const timer = setInterval(() => {
@@ -42,7 +41,6 @@ export default function LiveUrlStage({ meta, scan, analyzing, stageText, onOpenF
     return () => clearInterval(timer);
   }, [scan, statements.length, autoAdvance]);
 
-  // Real-time 68-point mocap overlay when URL is a direct MP4/WebM stream
   useEffect(() => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     if (!meta?.direct_video_url || !isVideoPlaying || !directVideoRef.current) return;
@@ -71,7 +69,6 @@ export default function LiveUrlStage({ meta, scan, analyzing, stageText, onOpenF
     };
   }, [meta?.direct_video_url, isVideoPlaying, scan?.deception_probability]);
 
-  // Compute live dynamic odds based on the currently highlighted claim (or overall scan)
   const liveLie = activeClaim
     ? Math.max(4, Math.min(96, 100 - Math.round(activeClaim.truth_score ?? 50)))
     : Math.round(scan?.deception_probability ?? 48);
@@ -85,10 +82,12 @@ export default function LiveUrlStage({ meta, scan, analyzing, stageText, onOpenF
     truth: Math.round(s.truth_score ?? 50),
   }));
 
+  const coverImg = meta?.thumbnail_data_url || meta?.thumbnail_url || "";
+
   return (
     <div className="space-y-4">
       <div className="grid gap-4 lg:grid-cols-[1.05fr_1.15fr] items-start">
-        {/* Left: Live Video / Embed Player */}
+        {/* Left: Live Video / Embed / Forensic Cover-Frame Scanner */}
         <div className="rounded-2xl border border-primary/40 bg-black overflow-hidden shadow-xl">
           <div className="flex items-center justify-between gap-2 border-b border-border/80 bg-card/95 px-3.5 py-2.5">
             <div className="flex items-center gap-2 min-w-0">
@@ -105,9 +104,9 @@ export default function LiveUrlStage({ meta, scan, analyzing, stageText, onOpenF
                 href={meta.source_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 font-mono text-[10px] text-muted-foreground hover:text-primary shrink-0"
+                className="inline-flex items-center gap-1 font-mono text-[10px] text-primary hover:underline shrink-0"
               >
-                Source <ExternalLink className="h-3 w-3" />
+                Open Reel <ExternalLink className="h-3 w-3" />
               </a>
             )}
           </div>
@@ -138,25 +137,102 @@ export default function LiveUrlStage({ meta, scan, analyzing, stageText, onOpenF
                 lipCue={activeClaim ? `#${activeClaim.index}: ${activeClaim.statement}` : "Monitoring live video stream..."}
               />
             </div>
-          ) : meta?.embed_url ? (
+          ) : meta?.embed_playable && meta?.embed_url ? (
             <div className="relative w-full bg-black">
               <iframe
                 src={meta.embed_url}
                 title={meta.title || "Embedded Video"}
                 className={cn(
                   "w-full border-0 bg-black",
-                  meta.platform === "instagram" || meta.platform === "tiktok" ? "h-[520px]" : "aspect-video",
+                  meta.platform === "instagram" || meta.platform === "tiktok" ? "h-[460px]" : "aspect-video",
                 )}
                 allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
                 allowFullScreen
               />
             </div>
           ) : (
-            <div className="p-8 text-center space-y-2 bg-card/60">
-              <p className="text-sm font-medium text-foreground">{meta?.title}</p>
-              <p className="text-xs text-muted-foreground">
-                This host does not provide an inline embed. Live forensic analysis is running from extracted metadata &amp; claims.
-              </p>
+            /* Dark Forensic Cover-Frame HUD when Instagram/social disables inline iframe embedding */
+            <div className="relative bg-background">
+              <div className="relative aspect-[4/3] sm:aspect-[4/5] max-h-[360px] sm:max-h-[460px] w-full overflow-hidden bg-black">
+                {coverImg ? (
+                  <img
+                    src={coverImg}
+                    alt={meta?.title || "Video cover frame"}
+                    className="h-full w-full object-cover opacity-85"
+                  />
+                ) : (
+                  <div className="forensic-grid flex h-full w-full items-center justify-center p-6 text-center">
+                    <span className="font-mono text-xs text-muted-foreground">{meta?.title}</span>
+                  </div>
+                )}
+
+                {/* Animated Laser Scanline + Forensic Corner Reticles */}
+                <div className="animate-scanline pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-primary/0 via-primary/25 to-primary/0" />
+                <div className="pointer-events-none absolute left-3 top-3 h-5 w-5 border-l-2 border-t-2 border-primary/80" />
+                <div className="pointer-events-none absolute right-3 top-3 h-5 w-5 border-r-2 border-t-2 border-primary/80" />
+                <div className="pointer-events-none absolute bottom-3 left-3 h-5 w-5 border-b-2 border-l-2 border-primary/80" />
+                <div className="pointer-events-none absolute bottom-3 right-3 h-5 w-5 border-b-2 border-r-2 border-primary/80" />
+
+                {/* Top Status Pill */}
+                <div className="absolute inset-x-3 top-3 flex items-center justify-between gap-2">
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 backdrop-blur-md font-mono text-[10px] font-bold",
+                      analyzing
+                        ? "border-primary/50 bg-background/80 text-primary"
+                        : liveLie >= 58
+                          ? "border-deception/60 bg-deception/20 text-deception"
+                          : liveLie <= 42
+                            ? "border-truth/60 bg-truth/20 text-truth"
+                            : "border-caution/60 bg-caution/20 text-caution",
+                    )}
+                  >
+                    {analyzing ? "SCANNING REEL..." : liveLie >= 58 ? "DECEPTION ALERT" : liveLie <= 42 ? "TRUTH SIGNAL" : "MIXED CLAIMS"}
+                  </span>
+                  {liveCertainty > 0 && (
+                    <span className="rounded-full border border-primary/40 bg-background/85 px-2.5 py-0.5 backdrop-blur-md font-mono text-[10px] font-bold text-primary">
+                      CERTAINTY {liveCertainty}%
+                    </span>
+                  )}
+                </div>
+
+                {/* Bottom Live Claim Overlay on the Cover Frame */}
+                <div className="absolute inset-x-3 bottom-3 rounded-xl border border-border/80 bg-background/85 p-2.5 backdrop-blur-md space-y-1.5">
+                  {activeClaim ? (
+                    <>
+                      <div className="flex items-center justify-between font-mono text-[10px] font-bold">
+                        <span className="text-primary">CLAIM #{activeClaim.index || activeClaimIdx + 1}</span>
+                        <span className={activeClaim.verdict === "true" ? "text-truth" : "text-deception"}>
+                          {activeClaim.verdict === "true" ? "TRUE" : "FALSE"} · {liveTruth}% TRUTH
+                        </span>
+                      </div>
+                      <p className="text-xs font-medium text-foreground line-clamp-2">
+                        “{activeClaim.statement}”
+                      </p>
+                    </>
+                  ) : (
+                    <p className="font-mono text-[10px] text-primary">
+                      {analyzing ? "EXTRACTING CLAIMS & FACT-CHECKING LIVE..." : meta?.title}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-card/95 px-3.5 py-2.5">
+                <span className="text-[11px] text-muted-foreground">
+                  {meta?.platform === "instagram"
+                    ? "Instagram blocks inline iframe playback on this reel — claims & frame extracted directly."
+                    : "Inline player restricted by host — full live forensic analysis active."}
+                </span>
+                {meta?.source_url && (
+                  <Button type="button" size="sm" variant="secondary" asChild className="h-7 text-xs shrink-0">
+                    <a href={meta.source_url} target="_blank" rel="noopener noreferrer">
+                      Watch on {meta?.platform === "instagram" ? "Instagram" : "Source"}
+                      <ExternalLink className="ml-1.5 h-3 w-3" />
+                    </a>
+                  </Button>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -194,9 +270,9 @@ export default function LiveUrlStage({ meta, scan, analyzing, stageText, onOpenF
           </div>
 
           {analyzing && !scan ? (
-            <div className="py-10 text-center space-y-4">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-primary/40 bg-primary/10 text-primary">
-                <Loader2 className="h-7 w-7 animate-spin" />
+            <div className="py-8 text-center space-y-4">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-primary/40 bg-primary/10 text-primary">
+                <Loader2 className="h-6 w-6 animate-spin" />
               </div>
               <div className="space-y-1">
                 <div className="font-mono text-xs font-bold uppercase text-primary">
@@ -215,7 +291,6 @@ export default function LiveUrlStage({ meta, scan, analyzing, stageText, onOpenF
             </div>
           ) : scan ? (
             <>
-              {/* Live Truth vs Lie Split Bar + Certainty */}
               <div className="rounded-xl border border-border/80 bg-background/75 p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs font-bold">
                   <span className="text-truth">TRUTH {liveTruth}%</span>
@@ -239,7 +314,6 @@ export default function LiveUrlStage({ meta, scan, analyzing, stageText, onOpenF
                 </div>
               </div>
 
-              {/* Active Highlighted Live Claim Banner */}
               {activeClaim && (
                 <div
                   className={cn(
@@ -274,7 +348,6 @@ export default function LiveUrlStage({ meta, scan, analyzing, stageText, onOpenF
                 </div>
               )}
 
-              {/* Clickable Claim Pills */}
               {statements.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {statements.map((st, idx) => {
@@ -303,7 +376,6 @@ export default function LiveUrlStage({ meta, scan, analyzing, stageText, onOpenF
                 </div>
               )}
 
-              {/* Live Claim-by-Claim Deception Risk Curve */}
               {chartData.length > 1 && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
@@ -344,7 +416,6 @@ export default function LiveUrlStage({ meta, scan, analyzing, stageText, onOpenF
                 </div>
               )}
 
-              {/* Top Red Flag / Manipulation Signal */}
               {scan.key_indicators?.length > 0 && (
                 <div className="rounded-xl border border-caution/30 bg-caution/5 p-3 flex items-start gap-2 text-xs">
                   <AlertTriangle className="h-4 w-4 text-caution shrink-0 mt-0.5" />

@@ -7,6 +7,60 @@ function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
   return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+async function fetchThumbnailDataUrl(imageUrl) {
+  if (!imageUrl) return "";
+  try {
+    const res = await fetchWithTimeout(
+      imageUrl,
+      {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        },
+      },
+      6000,
+    );
+    if (!res.ok) return "";
+    const contentType = res.headers.get("content-type") || "image/jpeg";
+    if (!contentType.startsWith("image/")) return "";
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > 350_000) return "";
+    return `data:${contentType.split(";")[0]};base64,${arrayBufferToBase64(buf)}`;
+  } catch {
+    return "";
+  }
+}
+
+async function checkInstagramEmbedPlayable(embedUrl) {
+  try {
+    const res = await fetchWithTimeout(
+      embedUrl,
+      {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+        },
+      },
+      5000,
+    );
+    if (!res.ok) return false;
+    const html = await res.text();
+    if (/may be broken|may have been removed|EmbedBroken/i.test(html)) return false;
+    return /EmbeddedMediaImage|WatchOnInstagram|video_url/i.test(html);
+  } catch {
+    return false;
+  }
+}
+
 function decodeHtmlEntities(str = "") {
   return String(str)
     .replace(/&quot;/gi, '"')
@@ -105,7 +159,9 @@ export async function extractVideoLinkMetadata(rawUrl) {
       author: urlObj.hostname,
       caption: "",
       thumbnail_url: "",
+      thumbnail_data_url: "",
       embed_url: "",
+      embed_playable: false,
       direct_video_url: cleanUrl,
       metadata_note: "Direct playable video stream detected — supports live 68-point motion-capture overlay.",
     };
@@ -163,7 +219,9 @@ export async function extractVideoLinkMetadata(rawUrl) {
       author,
       caption,
       thumbnail_url: thumbnailUrl,
+      thumbnail_data_url: "",
       embed_url: `https://www.youtube.com/embed/${ytId}?autoplay=0&rel=0`,
+      embed_playable: true,
       direct_video_url: "",
       metadata_note: `YouTube video resolved (${author}).`,
     };
@@ -173,52 +231,56 @@ export async function extractVideoLinkMetadata(rawUrl) {
   const ig = parseInstagramCode(urlObj);
   if (host.includes("instagram.com") && ig) {
     const canonical = `https://www.instagram.com/${ig.kind}/${ig.code}/`;
+    const embedUrl = `https://www.instagram.com/${ig.kind}/${ig.code}/embed/captioned/`;
     let title = `Instagram ${ig.kind.toUpperCase()} (${ig.code})`;
     let author = "Instagram Creator";
     let caption = "";
     let thumbnailUrl = "";
     let directVideoUrl = "";
 
-    try {
-      const res = await fetchWithTimeout(canonical, {
+    const [pageResult, embedPlayable] = await Promise.all([
+      fetchWithTimeout(canonical, {
         headers: {
           "User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
           "Accept-Language": "en-US,en;q=0.9",
         },
         redirect: "follow",
-      });
-      if (res.ok) {
-        const html = await res.text();
-        const ogTitle = extractMeta(html, "property", "og:title");
-        const ogDesc = extractMeta(html, "property", "og:description") || extractMeta(html, "name", "description");
-        const ogImg = extractMeta(html, "property", "og:image");
-        const ogVid =
-          extractMeta(html, "property", "og:video:secure_url") ||
-          extractMeta(html, "property", "og:video");
+      }).catch(() => null),
+      checkInstagramEmbedPlayable(embedUrl),
+    ]);
 
-        if (ogImg) thumbnailUrl = ogImg;
-        if (ogVid) directVideoUrl = ogVid;
+    if (pageResult && pageResult.ok) {
+      const html = await pageResult.text();
+      const ogTitle = extractMeta(html, "property", "og:title");
+      const ogDesc = extractMeta(html, "property", "og:description") || extractMeta(html, "name", "description");
+      const ogImg = extractMeta(html, "property", "og:image");
+      const ogVid =
+        extractMeta(html, "property", "og:video:secure_url") ||
+        extractMeta(html, "property", "og:video");
 
-        const authorMatch = ogTitle.match(/^(.+?)\s+on Instagram:/i);
-        if (authorMatch) author = authorMatch[1].trim();
-        const handleMatch = ogDesc.match(/-\s+([A-Za-z0-9._]+)\s+on\s+([A-Za-z]+\s+\d+,\s+\d{4}):/i);
-        if (handleMatch && author === "Instagram Creator") {
-          author = `@${handleMatch[1]}`;
-        }
+      if (ogImg) thumbnailUrl = ogImg;
+      if (ogVid) directVideoUrl = ogVid;
 
-        const quotedFromTitle = ogTitle.match(/:\s*"([\s\S]*)"$/);
-        const quotedFromDesc = ogDesc.match(/:\s*"([\s\S]*)"\.?$/);
-        const extractedCaption = (quotedFromDesc?.[1] || quotedFromTitle?.[1] || ogDesc || ogTitle || "").trim();
-
-        caption = extractedCaption.slice(0, 4000);
-        const firstLine = extractedCaption.split(/\r?\n/)[0]?.trim() || "";
-        title = firstLine
-          ? `${author}: ${firstLine.slice(0, 72)}${firstLine.length > 72 ? "…" : ""}`
-          : `${author} — Instagram ${ig.kind.toUpperCase()}`;
+      const authorMatch = ogTitle.match(/^(.+?)\s+on Instagram:/i);
+      if (authorMatch) author = authorMatch[1].trim();
+      const handleMatch = ogDesc.match(/-\s+([A-Za-z0-9._]+)\s+on\s+([A-Za-z]+\s+\d+,\s+\d{4}):/i);
+      if (handleMatch && author === "Instagram Creator") {
+        author = `@${handleMatch[1]}`;
       }
-    } catch {
-      // fallback gracefully
+
+      const quotedFromTitle = ogTitle.match(/:\s*"([\s\S]*)"$/);
+      const quotedFromDesc = ogDesc.match(/:\s*"([\s\S]*)"\.?$/);
+      const extractedCaption = (quotedFromDesc?.[1] || quotedFromTitle?.[1] || ogDesc || ogTitle || "").trim();
+
+      caption = extractedCaption.slice(0, 4000);
+      const firstLine = extractedCaption.split(/\r?\n/)[0]?.trim() || "";
+      title = firstLine
+        ? `${author}: ${firstLine.slice(0, 72)}${firstLine.length > 72 ? "…" : ""}`
+        : `${author} — Instagram ${ig.kind.toUpperCase()}`;
     }
+
+    // Proxy the cover JPEG as a base64 data URL when inline IG embed is blocked by Meta
+    const thumbnailDataUrl = !embedPlayable && thumbnailUrl ? await fetchThumbnailDataUrl(thumbnailUrl) : "";
 
     return {
       source_url: cleanUrl,
@@ -227,11 +289,13 @@ export async function extractVideoLinkMetadata(rawUrl) {
       author,
       caption,
       thumbnail_url: thumbnailUrl,
-      embed_url: `https://www.instagram.com/${ig.kind}/${ig.code}/embed/captioned/`,
+      thumbnail_data_url: thumbnailDataUrl,
+      embed_url: embedPlayable ? embedUrl : "",
+      embed_playable: embedPlayable,
       direct_video_url: directVideoUrl,
-      metadata_note: caption
-        ? `Instagram ${ig.kind} resolved (${author}) — extracted ${caption.length} chars of claims & metadata.`
-        : `Instagram ${ig.kind} link resolved (${ig.code}).`,
+      metadata_note: embedPlayable
+        ? `Instagram ${ig.kind} resolved (${author}) with live embed.`
+        : `Instagram disabled inline iframe embedding on this ${ig.kind}; displaying proxied cover frame & full live claim analysis.`,
     };
   }
 
@@ -283,6 +347,8 @@ export async function extractVideoLinkMetadata(rawUrl) {
     // proceed with URL-level web search context
   }
 
+  const thumbnailDataUrl = !embedUrl && !directVideoUrl && thumbnailUrl ? await fetchThumbnailDataUrl(thumbnailUrl) : "";
+
   return {
     source_url: cleanUrl,
     platform,
@@ -290,7 +356,9 @@ export async function extractVideoLinkMetadata(rawUrl) {
     author,
     caption,
     thumbnail_url: thumbnailUrl,
+    thumbnail_data_url: thumbnailDataUrl,
     embed_url: embedUrl,
+    embed_playable: Boolean(embedUrl),
     direct_video_url: directVideoUrl,
     metadata_note: caption
       ? `Resolved ${platform.toUpperCase()} metadata (${caption.length} chars).`
